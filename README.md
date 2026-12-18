@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/spork-run/spork-go/actions/workflows/ci.yml/badge.svg)](https://github.com/spork-run/spork-go/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/spork-run/spork-go.svg)](https://pkg.go.dev/github.com/spork-run/spork-go)
+[![Version](https://img.shields.io/github/v/tag/spork-run/spork-go?label=version&color=2557d6)](https://pkg.go.dev/github.com/spork-run/spork-go)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20stdlib-2557d6.svg)](https://spork.run/sdk/go)
 [![Go 1.22+](https://img.shields.io/badge/go-1.22%2B%20%C2%B7%20CGO__ENABLED%3D0-141413.svg)](https://spork.run/sdk/go)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
@@ -27,6 +28,8 @@ No `chromedp`, headless Chrome, `wkhtmltopdf`, or `libvips` C bindings in your s
 ```bash
 go get github.com/spork-run/spork-go
 ```
+
+Published on [pkg.go.dev](https://pkg.go.dev/github.com/spork-run/spork-go) · Full docs at [spork.run/sdk/go](https://spork.run/sdk/go)
 
 ## Quickstart
 
