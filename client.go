@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
+	mathrand "math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -346,7 +346,7 @@ func parseRetryAfter(v string) *int {
 }
 
 func backoffDelay(attempt int, retryAfter *int) time.Duration {
-	jitter := time.Duration(rand.IntN(400)) * time.Millisecond
+	jitter := time.Duration(mathrand.IntN(400)) * time.Millisecond
 	if retryAfter != nil && *retryAfter > 0 {
 		return time.Duration(*retryAfter)*time.Second + jitter
 	}
