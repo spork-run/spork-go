@@ -1,12 +1,13 @@
 # spork-go
 
-Official zero-dependency Go SDK for [Spork API](https://spork.run) — 8 pay-as-you-go web, document, image, audio, and FLUX.2 generation tools on one prepaid credit balance.
+Zero-dependency Go SDK for the [Spork API](https://spork.run).
 
-- **Zero external dependencies** — Go 1.22+ standard library only.
-- **Drop-in `*http.Client`** — pass `spork.WithHTTPClient(client)` for custom proxies, OpenTelemetry transports, or test mocks.
-- **Safe retries** — retries `429` (honoring `Retry-After`) and `502`/`503` only on `GET` or calls with an `Idempotency-Key`.
-- **Concurrency helper** — `spork.Batch(ctx, items, 8, worker)` preserves slice order under bounded concurrency.
-- **Zero-storage binary mode** — stream PDF, PNG, WebP, and AVIF bytes directly with `"store": false`.
+- Standard library only (`go.mod` has zero external dependencies).
+- Typed request/response structs and constants generated from `https://api.spork.run/openapi.json`.
+- Custom `*http.Client` via `spork.WithHTTPClient(client)`.
+- Refuses automatic 3xx redirects by default.
+- Safe `429` (`Retry-After`) and `502`/`503` retries on `GET` or idempotent tool calls.
+- Bounded-concurrency `spork.Batch` helper and constant-time `spork.VerifyWebhookSignature`.
 
 ## Install
 
@@ -36,21 +37,26 @@ func main() {
 		panic(err)
 	}
 
-	shot, err := client.Screenshot(context.Background(), map[string]any{
-		"url":             "https://stripe.com",
-		"viewport_preset": "desktop",
-		"block_banners":   true,
+	shot, err := client.Screenshot(context.Background(), spork.ScreenshotWebsiteRequest{
+		URL:            spork.Ptr("https://stripe.com"),
+		ViewportPreset: spork.Ptr(string(spork.ViewportPresetDesktop)),
+		BlockBanners:   spork.Ptr(true),
 	}, nil)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(shot["url"], shot["credits_used"])
+	fmt.Println(*shot.URL, shot.CreditsUsed)
 }
+```
+
+## Live Smoke Test
+
+```bash
+SPORK_API_KEY=spork_live_... go run ./examples/smoke
 ```
 
 ## Links
 
-- Docs & API Reference: https://spork.run/docs/quickstart
-- OpenAPI 3.1 Spec: https://api.spork.run/openapi.json
-- MCP Server: https://spork.run/mcp
+- Docs: https://spork.run/docs/quickstart
+- OpenAPI 3.1: https://api.spork.run/openapi.json
 - License: MIT

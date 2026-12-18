@@ -21,7 +21,7 @@ func TestScreenshotHeadersAndIdempotency(t *testing.T) {
 		gotSDK = r.Header.Get("X-Spork-SDK")
 		gotIdem = r.Header.Get("Idempotency-Key")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"job_id":"job_1","credits_used":1,"url":"https://cdn.spork.run/1.png"}`))
+		_, _ = w.Write([]byte(`{"job_id":"job_1","status":"succeeded","credits_used":1,"url":"https://cdn.spork.run/1.png"}`))
 	}))
 	defer srv.Close()
 
@@ -29,12 +29,15 @@ func TestScreenshotHeadersAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := c.Screenshot(context.Background(), map[string]any{"url": "https://example.com"}, &CallOptions{IdempotencyKey: "idem-1"})
+	res, err := c.Screenshot(context.Background(), ScreenshotWebsiteRequest{
+		URL:            Ptr("https://example.com"),
+		ViewportPreset: Ptr(string(ViewportPresetDesktop)),
+	}, &CallOptions{IdempotencyKey: "idem-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res["job_id"] != "job_1" {
-		t.Fatalf("unexpected job_id: %v", res["job_id"])
+	if res.JobID != "job_1" || res.CreditsUsed != 1 || res.URL == nil || *res.URL != "https://cdn.spork.run/1.png" {
+		t.Fatalf("unexpected response: %+v", res)
 	}
 	if gotAuth != "Bearer spork_live_abc" || gotIdem != "idem-1" || !strings.HasPrefix(gotSDK, "spork-go/") {
 		t.Fatalf("unexpected headers: auth=%q idem=%q sdk=%q", gotAuth, gotIdem, gotSDK)
@@ -51,36 +54,40 @@ func TestRetries429WithAutoIdempotency(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"job_id":"job_2","markdown":"# Hi"}`))
+		_, _ = w.Write([]byte(`{"job_id":"job_2","status":"succeeded","markdown":"# Hi","credits_used":1}`))
 	}))
 	defer srv.Close()
 
 	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithAutoIdempotencyKey(true), WithHTTPClient(srv.Client()))
-	out, err := c.URLToMarkdown(context.Background(), map[string]any{"url": "https://example.com"}, nil)
+	out, err := c.URLToMarkdown(context.Background(), UrlToMarkdownRequest{URL: "https://example.com"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 2 || out["markdown"] != "# Hi" {
-		t.Fatalf("expected 2 calls and markdown, got calls=%d out=%v", calls.Load(), out)
+	if calls.Load() != 2 || out.Markdown != "# Hi" {
+		t.Fatalf("expected 2 calls and markdown, got calls=%d out=%+v", calls.Load(), out)
 	}
 }
 
-func TestBinaryAndAPIError(t *testing.T) {
+func TestBinaryDeleteAndAPIError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/pdf" {
+		switch {
+		case r.URL.Path == "/v1/pdf":
 			w.Header().Set("Content-Type", "application/pdf")
 			w.Header().Set("X-Job-Id", "job_pdf")
 			w.Header().Set("X-Credits-Charged", "1")
 			_, _ = w.Write([]byte("%PDF-1.4"))
-			return
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/jobs/job_pdf":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"purged":true,"job_id":"job_pdf","r2_deleted":true}`))
+		default:
+			w.WriteHeader(402)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "insufficient_credits", "message": "Top up"})
 		}
-		w.WriteHeader(402)
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": "insufficient_credits", "message": "Top up"})
 	}))
 	defer srv.Close()
 
 	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
-	bin, err := c.HTMLToPDFBinary(context.Background(), map[string]any{"html": "<h1>Hi</h1>", "store": false}, nil)
+	bin, err := c.HTMLToPDFBinary(context.Background(), HtmlToPdfRequest{HTML: Ptr("<h1>Hi</h1>"), Store: Ptr(false)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +95,12 @@ func TestBinaryAndAPIError(t *testing.T) {
 		t.Fatalf("unexpected binary result: %+v", bin)
 	}
 
-	_, err = c.Screenshot(context.Background(), map[string]any{"url": "https://example.com"}, nil)
+	purged, err := c.DeleteJob(context.Background(), "job_pdf")
+	if err != nil || !purged.Purged || purged.JobID != "job_pdf" {
+		t.Fatalf("unexpected delete response: %+v %v", purged, err)
+	}
+
+	_, err = c.Screenshot(context.Background(), ScreenshotWebsiteRequest{URL: Ptr("https://example.com")}, nil)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != 402 || apiErr.Code != "insufficient_credits" {
 		t.Fatalf("expected 402 APIError, got %v", err)
