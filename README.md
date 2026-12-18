@@ -1,13 +1,12 @@
 # spork-go
 
-Zero-dependency Go SDK for the [Spork API](https://spork.run).
+Official zero-dependency Go SDK for the [Spork API](https://spork.run): 8 pay-as-you-go web, document, image, audio, and FLUX.2 generation tools on one prepaid credit balance.
 
-- Standard library only (`go.mod` has zero external dependencies).
-- Typed request/response structs and constants generated from `https://api.spork.run/openapi.json`.
-- Custom `*http.Client` via `spork.WithHTTPClient(client)`.
-- Refuses automatic 3xx redirects by default.
-- Safe `429` (`Retry-After`) and `502`/`503` retries on `GET` or idempotent tool calls.
-- Bounded-concurrency `spork.Batch` helper and constant-time `spork.VerifyWebhookSignature`.
+- **Zero external dependencies**: Standard library only (Go 1.22+).
+- **Typed API**: Request/response structs and constants generated from `https://api.spork.run/openapi.json`.
+- **Drop-in HTTP**: Pass `spork.WithHTTPTransport(rt)` (preserves default timeout and no-redirect safety) or `spork.WithHTTPClient(client)`.
+- **Safe retries**: Retries `429` (numeric and HTTP-date `Retry-After` up to 30s), `502`/`503`/`504`, and transport errors with jitter, only on `GET` or calls with an `Idempotency-Key`.
+- **Bounded concurrency**: `spork.Batch` (fail-fast with context cancellation) and `spork.BatchSettled` (partial results preserved).
 
 ## Install
 
@@ -29,6 +28,7 @@ import (
 )
 
 func main() {
+	// Pass "" to read SPORK_API_KEY from the environment automatically
 	client, err := spork.NewClient(
 		os.Getenv("SPORK_API_KEY"),
 		spork.WithAutoIdempotencyKey(true),
@@ -49,12 +49,23 @@ func main() {
 }
 ```
 
-## File Uploads, Raw Captions & Error Helpers
+## Batching, File Uploads & Error Helpers
 
-- Pass `""` to `spork.NewClient("", spork.WithAutoIdempotencyKey(true))` to read `SPORK_API_KEY` from the environment.
-- Multipart file upload helpers: `RemoveBackgroundFile`, `RemoveBackgroundFileBinary`, `ImageTransformFile`, `ImageTransformFileBinary`, `TranscribeFile`, `TranscribeFileRaw`.
-- Raw caption output: `TranscribeRaw` and `TranscribeFileRaw` return `*spork.RawTextResult`.
-- Queue-worker error helpers on `*spork.APIError`: `IsRetryable()`, `IsRateLimited()`, `IsInsufficientCredits()`.
+- **Batching**: `spork.Batch(ctx, items, 8, fn)` cancels remaining work on first error; `spork.BatchSettled(ctx, items, 8, fn)` returns per-item `BatchResult[R]` values.
+- **Multipart uploads**: `RemoveBackgroundFile`, `RemoveBackgroundFileBinary`, `ImageTransformFile`, `ImageTransformFileBinary`, `TranscribeFile`, `TranscribeFileRaw`.
+- **Raw captions**: `TranscribeRaw` and `TranscribeFileRaw` return `*spork.RawTextResult`.
+- **Queue-worker error helpers** on `*spork.APIError`: `IsRetryable()`, `IsRateLimited()`, `IsInsufficientCredits()`, plus `RawBody`.
+
+## Verify Webhook Signatures
+
+```go
+event, err := spork.ParseWebhookEvent(
+	rawBody,
+	r.Header.Get(spork.HeaderWebhookSignature),
+	os.Getenv("SPORK_WEBHOOK_SECRET"),
+	0, // default 5-minute replay tolerance
+)
+```
 
 ## Live Smoke Test
 
@@ -62,8 +73,15 @@ func main() {
 SPORK_API_KEY=spork_live_... go run ./examples/smoke
 ```
 
+## Security & Supply Chain
+
+- **Zero third-party dependencies**: `go.mod` has no external `require` entries; plain, auditable Go source with no telemetry.
+- **Safe defaults**: Refuses automatic `3xx` redirects so `Authorization` headers never leak cross-origin; constant-time HMAC-SHA256 webhook verification. See [SECURITY.md](https://github.com/spork-run/.github/blob/main/SECURITY.md).
+
 ## Links
 
-- Docs: https://spork.run/docs/quickstart
-- OpenAPI 3.1: https://api.spork.run/openapi.json
+- Docs & Quickstart: https://spork.run/docs/quickstart
+- Pricing: https://spork.run/pricing
+- OpenAPI 3.1 Spec: https://api.spork.run/openapi.json
+- MCP Server for AI Agents: https://spork.run/mcp
 - License: MIT
