@@ -51,7 +51,7 @@ type Option func(*Client)
 
 func WithBaseURL(baseURL string) Option {
 	return func(c *Client) {
-		c.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		c.baseURL = strings.TrimRight(strings.Trim(baseURL, " \t"), "/")
 	}
 }
 
@@ -112,13 +112,25 @@ type Client struct {
 	autoIdempotencyKey bool
 }
 
+func hasControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func NewClient(apiKey string, opts ...Option) (*Client, error) {
-	key := strings.TrimSpace(apiKey)
+	key := strings.Trim(apiKey, " \t")
 	if key == "" {
 		key = strings.TrimSpace(os.Getenv("SPORK_API_KEY"))
 	}
 	if key == "" {
 		return nil, errors.New("spork: apiKey must be non-empty (or set SPORK_API_KEY)")
+	}
+	if hasControlChars(key) {
+		return nil, errors.New("spork: apiKey must not contain control characters")
 	}
 	c := &Client{
 		apiKey:     key,
@@ -130,6 +142,9 @@ func NewClient(apiKey string, opts ...Option) (*Client, error) {
 		if opt != nil {
 			opt(c)
 		}
+	}
+	if hasControlChars(c.baseURL) {
+		return nil, errors.New("spork: baseURL must not contain control characters")
 	}
 	parsed, err := url.Parse(c.baseURL)
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
@@ -316,7 +331,7 @@ func (c *Client) execute(ctx context.Context, method, path string, rawBody []byt
 			return lastStatus, lastHeaders, lastBody, nil
 		}
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
-		if resp.StatusCode == 429 && retryAfter != nil && *retryAfter > 30 {
+		if retryAfter != nil && *retryAfter > 30 {
 			return lastStatus, lastHeaders, lastBody, nil
 		}
 		if sleepErr := sleepCtx(ctx, backoffDelay(i, retryAfter)); sleepErr != nil {

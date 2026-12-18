@@ -425,3 +425,60 @@ func TestRefuses302RedirectAndEscapesJobID(t *testing.T) {
 		t.Fatalf("expected ErrInvalidWebhookSignature, got %v", err)
 	}
 }
+
+func TestEphyraParity503RetryAfterStrictWebhookAndCRLF(t *testing.T) {
+	if _, err := NewClient("spork_live_abc\r\nX-Evil: 1"); err == nil {
+		t.Fatal("expected CRLF apiKey to be rejected")
+	}
+	if _, err := NewClient("spork_live_abc\x00null"); err == nil {
+		t.Fatal("expected NUL apiKey to be rejected")
+	}
+	if _, err := NewClient("spork_live_abc", WithBaseURL("https://api.spork.run\r\n")); err == nil {
+		t.Fatal("expected CRLF baseURL to be rejected")
+	}
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "86400")
+		w.WriteHeader(503)
+		_, _ = w.Write([]byte(`{"error":"service_maintenance","message":"maintenance"}`))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithMaxRetries(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = c.GetBalance(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 503 {
+		t.Fatalf("expected 503 APIError, got %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 attempt on 503 with Retry-After=86400, got %d", calls.Load())
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("503 Retry-After=86400 slept unexpectedly: %v", time.Since(start))
+	}
+
+	secret := "whsec_strict"
+	ts := int64(1760000000)
+	body := []byte(`{"event":"job.succeeded"}`)
+	sig := signWebhook(secret, ts, body)
+	for _, bad := range []string{
+		fmt.Sprintf("t=+%d,v1=%s", ts, sig),
+		fmt.Sprintf("t=%d,t=%d,v1=%s", ts, ts, sig),
+		fmt.Sprintf("t=bad,t=%d,v1=%s", ts, sig),
+		fmt.Sprintf("t=0,v1=%s", sig),
+	} {
+		if VerifyWebhookSignature(body, bad, secret, 300, ts) {
+			t.Fatalf("expected malformed webhook header to fail: %q", bad)
+		}
+	}
+	if VerifyWebhookSignature(body, fmt.Sprintf("t=%d,v1=%s", ts, sig), secret, -1, ts) {
+		t.Fatal("expected negative tolerance to fail")
+	}
+}

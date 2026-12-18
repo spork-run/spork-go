@@ -28,12 +28,24 @@ type WebhookEvent struct {
 	CreditsUsed int64   `json:"credits_used,omitempty"`
 }
 
-// VerifyWebhookSignature verifies an X-Spork-Signature header (`t=<unix>,v1=<hex>`) in constant time.
-func VerifyWebhookSignature(rawBody []byte, signatureHeader, webhookSecret string, toleranceSeconds int64, nowUnix ...int64) bool {
-	if signatureHeader == "" || webhookSecret == "" {
+func isASCIIDigits(s string) bool {
+	if s == "" {
 		return false
 	}
-	if toleranceSeconds <= 0 {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// VerifyWebhookSignature verifies an X-Spork-Signature header (`t=<unix>,v1=<hex>`) in constant time.
+func VerifyWebhookSignature(rawBody []byte, signatureHeader, webhookSecret string, toleranceSeconds int64, nowUnix ...int64) bool {
+	if signatureHeader == "" || webhookSecret == "" || toleranceSeconds < 0 {
+		return false
+	}
+	if toleranceSeconds == 0 {
 		toleranceSeconds = 300
 	}
 	var ts int64
@@ -47,10 +59,15 @@ func VerifyWebhookSignature(rawBody []byte, signatureHeader, webhookSecret strin
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
 		if k == "t" {
-			if parsed, err := strconv.ParseInt(v, 10, 64); err == nil && parsed > 0 {
-				ts = parsed
-				hasTS = true
+			if hasTS || !isASCIIDigits(v) {
+				return false
 			}
+			parsed, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || parsed <= 0 {
+				return false
+			}
+			ts = parsed
+			hasTS = true
 		} else if k == "v1" && len(v) == 64 && len(sigs) < 5 {
 			if _, err := hex.DecodeString(v); err == nil {
 				sigs = append(sigs, strings.ToLower(v))
@@ -64,11 +81,13 @@ func VerifyWebhookSignature(rawBody []byte, signatureHeader, webhookSecret strin
 	if len(nowUnix) > 0 {
 		current = nowUnix[0]
 	}
-	diff := current - ts
-	if diff < 0 {
-		diff = -diff
+	var diff uint64
+	if current >= ts {
+		diff = uint64(current) - uint64(ts)
+	} else {
+		diff = uint64(ts) - uint64(current)
 	}
-	if diff > toleranceSeconds {
+	if diff > uint64(toleranceSeconds) {
 		return false
 	}
 
