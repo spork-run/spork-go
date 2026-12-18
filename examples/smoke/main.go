@@ -121,5 +121,52 @@ func main() {
 		log.Fatalf("unexpected purge: %+v %v", purged, err)
 	}
 	fmt.Printf("9. DeleteJob: purged=%v r2_deleted=%v\n", purged.Purged, purged.R2Deleted)
+
+	cutout, err := client.RemoveBackgroundBinary(ctx, spork.RemoveBackgroundRequest{
+		ImageURL: spork.Ptr("https://spork.run/samples/lamp.jpg"),
+		Store:    spork.Ptr(false),
+	}, nil)
+	if err != nil || !bytes.HasPrefix(cutout.Data, []byte{0x89, 'P', 'N', 'G'}) {
+		log.Fatalf("unexpected cutout: len=%d err=%v", len(cutout.Data), err)
+	}
+	fmt.Printf("10. RemoveBackgroundBinary: bytes=%d job_id=%s\n", len(cutout.Data), cutout.JobID)
+
+	srt, err := client.TranscribeRaw(ctx, spork.TranscribeAudioRequest{
+		AudioURL:       spork.Ptr("https://spork.run/samples/jfk-moon.mp3"),
+		ResponseFormat: spork.Ptr(string(spork.TranscribeFormatSRT)),
+	}, nil)
+	if err != nil || !strings.Contains(srt.Text, "-->") {
+		log.Fatalf("unexpected srt: len=%d err=%v", len(srt.Text), err)
+	}
+	fmt.Printf("11. TranscribeRaw (SRT): chars=%d job_id=%s\n", len(srt.Text), srt.JobID)
+
+	extracted, err := client.URLToJSON(ctx, spork.UrlToJsonRequest{
+		URL: "https://example.com",
+		Schema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"title": map[string]any{"type": "string"}},
+			"required":   []string{"title"},
+		},
+	}, nil)
+	if err != nil || extracted.Data == nil {
+		log.Fatalf("unexpected extract: %+v %v", extracted, err)
+	}
+	fmt.Printf("12. URLToJSON: job_id=%s data=%v\n", extracted.JobID, extracted.Data)
+
+	if bal.Tier != "free" {
+		gen, err := client.GenerateImageBinary(ctx, spork.GenerateImageRequest{
+			Prompt:      "minimalist yellow spork icon on white background",
+			Model:       spork.Ptr(string(spork.FluxModelKlein4b)),
+			AspectRatio: spork.Ptr(string(spork.AspectRatioRatio1x1)),
+			Store:       spork.Ptr(false),
+		}, nil)
+		if err != nil || len(gen.Data) < 500 {
+			log.Fatalf("unexpected flux image: len=%d err=%v", len(gen.Data), err)
+		}
+		fmt.Printf("13. GenerateImageBinary (FLUX.2): bytes=%d job_id=%s\n", len(gen.Data), gen.JobID)
+	} else {
+		fmt.Println("13. GenerateImageBinary (FLUX.2): skipped on tier=free")
+	}
+
 	fmt.Println("ALL LIVE SMOKE CHECKS PASSED")
 }
