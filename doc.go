@@ -1,6 +1,9 @@
-// Package spork provides the official zero-dependency Go SDK for the Spork API (https://spork.run).
+// Package spork provides the official zero-dependency Go SDK for the Spork API (https://spork.run):
+// website screenshots, HTML to PDF, URL to Markdown, structured JSON extraction, background removal,
+// WebP/AVIF image transforms and upscaling, Whisper audio transcription (SRT/VTT), and FLUX.2 image generation.
 //
-// Create a client with NewClient (passing "" reads SPORK_API_KEY from the environment):
+// It uses the Go 1.22+ standard library only (CGO_ENABLED=0 compatible, no chromedp, headless Chrome,
+// or libvips C bindings). Create a client with NewClient (passing "" reads SPORK_API_KEY from the environment):
 //
 //	client, err := spork.NewClient("", spork.WithAutoIdempotencyKey(true))
 //

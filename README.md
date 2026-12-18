@@ -1,8 +1,10 @@
 # spork-go
 
-Official zero-dependency Go SDK for the [Spork API](https://spork.run): 8 pay-as-you-go web, document, image, audio, and FLUX.2 generation tools on one prepaid credit balance.
+Zero-dependency Go SDK (`stdlib` only, `CGO_ENABLED=0` static binary compatible) for the [Spork API](https://spork.run): **HTML to PDF**, **website screenshots**, **URL to Markdown**, **structured JSON extraction**, **background removal**, **WebP/AVIF image transforms and upscaling**, **Whisper audio transcription (SRT/VTT)**, and **FLUX.2 image generation** on one prepaid credit balance.
 
-- **Zero external dependencies**: Standard library only (Go 1.22+).
+No `chromedp`, headless Chrome, `wkhtmltopdf`, or `libvips` C bindings in your service or `scratch`/`distroless` Docker images.
+
+- **Zero external dependencies**: Standard library only (Go 1.22+, zero `require` lines in `go.mod`).
 - **Typed API**: Request/response structs and constants generated from `https://api.spork.run/openapi.json`.
 - **Drop-in HTTP**: Pass `spork.WithHTTPTransport(rt)` (preserves default timeout and no-redirect safety) or `spork.WithHTTPClient(client)`.
 - **Safe retries**: Retries `429` (numeric and HTTP-date `Retry-After` up to 30s), `502`/`503`/`504`, and transport errors with jitter, only on `GET` or calls with an `Idempotency-Key`.
@@ -73,6 +75,21 @@ event, err := spork.ParseWebhookEvent(
 SPORK_API_KEY=spork_live_... go run ./examples/smoke
 ```
 
+## All 8 Tools & Helpers
+
+| Capability | Methods | Endpoint | Cost |
+| :--- | :--- | :--- | :--- |
+| Website screenshots | `Screenshot`, `ScreenshotBinary` | `POST /v1/screenshot` | 1 credit ($0.005) |
+| URL & document to Markdown (RAG) | `URLToMarkdown` | `POST /v1/markdown` | 1 credit ($0.005) |
+| Structured JSON extraction | `URLToJSON` | `POST /v1/extract` | 5 credits ($0.025) |
+| HTML / URL to PDF invoices | `HTMLToPDF`, `HTMLToPDFBinary` | `POST /v1/pdf` | 1 credit ($0.005) |
+| Background removal (BiRefNet) | `RemoveBackground`, `RemoveBackgroundBinary`, `RemoveBackgroundFile`, `RemoveBackgroundFileBinary` | `POST /v1/bg-remove` | 1 credit ($0.005) |
+| Image transform, WebP/AVIF & 2x upscale | `ImageTransform`, `ImageTransformBinary`, `ImageTransformFile`, `ImageTransformFileBinary` | `POST /v1/image` | 1 credit ($0.005) |
+| Audio transcription (Whisper, SRT/VTT) | `Transcribe`, `TranscribeRaw`, `TranscribeFile`, `TranscribeFileRaw` | `POST /v1/transcribe` | 1 credit/min ($0.30/hr) |
+| FLUX.2 image generation & editing | `GenerateImage`, `GenerateImageBinary` | `POST /v1/image-generate` | from 2 credits ($0.01) |
+
+Account, jobs & webhooks (0 credits): `GetBalance`, `EstimateCost`, `ListJobs`, `GetJob`, `DeleteJob`, `DownloadJob`, `GetUsage`, `GetBillingPacks`, `GetWebhookSecret`, `RotateWebhookSecret`, `TestWebhook`, `ListWebhookDeliveries`.
+
 ## Security & Supply Chain
 
 - **Zero third-party dependencies**: `go.mod` has no external `require` entries; plain, auditable Go source with no telemetry.
@@ -80,6 +97,8 @@ SPORK_API_KEY=spork_live_... go run ./examples/smoke
 
 ## Links
 
+- Go SDK Guide: https://spork.run/sdk/go
+- Go Reference (pkg.go.dev): https://pkg.go.dev/github.com/spork-run/spork-go
 - Docs & Quickstart: https://spork.run/docs/quickstart
 - Pricing: https://spork.run/pricing
 - OpenAPI 3.1 Spec: https://api.spork.run/openapi.json
