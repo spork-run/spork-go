@@ -43,7 +43,7 @@ func main() {
 	}
 	fmt.Printf("2. EstimateCost: credits=%d usd=%.4f\n", quote.Credits, quote.USD)
 
-	tools := []spork.Tool{spork.ToolScreenshot, spork.ToolHTMLToPDF, spork.ToolURLToMarkdown}
+	tools := []spork.Tool{spork.ToolScreenshot, spork.ToolHtmlToPdf, spork.ToolUrlToMarkdown}
 	settled := spork.BatchSettled(ctx, tools, 3, func(ctx context.Context, t spork.Tool) (*spork.EstimateCostResponse, error) {
 		return client.EstimateCost(ctx, spork.EstimateCostRequest{Tool: spork.Ptr(string(t))})
 	})
