@@ -1,5 +1,17 @@
 # spork-go
 
+[![CI](https://github.com/spork-run/spork-go/actions/workflows/ci.yml/badge.svg)](https://github.com/spork-run/spork-go/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/spork-run/spork-go.svg)](https://pkg.go.dev/github.com/spork-run/spork-go)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20stdlib-2557d6.svg)](https://spork.run/sdk/go)
+[![Go 1.22+](https://img.shields.io/badge/go-1.22%2B%20%C2%B7%20CGO__ENABLED%3D0-141413.svg)](https://spork.run/sdk/go)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
+
+<p>
+  <a href="https://spork.run/sdk/go">
+    <img src="https://spork.run/og/sdk-go.png" alt="Spork Go SDK (github.com/spork-run/spork-go)" width="720" />
+  </a>
+</p>
+
 Zero-dependency Go SDK (`stdlib` only, `CGO_ENABLED=0` static binary compatible) for the [Spork API](https://spork.run): **HTML to PDF**, **website screenshots**, **URL to Markdown**, **structured JSON extraction**, **background removal**, **WebP/AVIF image transforms and upscaling**, **Whisper audio transcription (SRT/VTT)**, and **FLUX.2 image generation** on one prepaid credit balance.
 
 No `chromedp`, headless Chrome, `wkhtmltopdf`, or `libvips` C bindings in your service or `scratch`/`distroless` Docker images.
