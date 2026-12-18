@@ -309,3 +309,53 @@ func TestVerifyWebhookSignatureRotatedUTF8AndFuzz(t *testing.T) {
 		}
 	}
 }
+
+func TestRefuses302RedirectAndEscapesJobID(t *testing.T) {
+	var trapHits atomic.Int32
+	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trapHits.Add(1)
+		w.WriteHeader(200)
+	}))
+	defer trap.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/balance" {
+			w.Header().Set("Location", trap.URL+"/steal")
+			w.WriteHeader(302)
+			return
+		}
+		if r.URL.Path == "/v1/billing/packs" {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("<html>not json</html>"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"job_id":"` + r.URL.RawPath + `","tool":"screenshot","status":"succeeded","credits_used":1}`))
+	}))
+	defer srv.Close()
+
+	// Do NOT pass srv.Client() so Client uses its own default no-redirect http.Client
+	c, err := NewClient("spork_live_secret", WithBaseURL(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.GetBalance(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 302 {
+		t.Fatalf("expected 302 APIError, got %v", err)
+	}
+	if trapHits.Load() != 0 {
+		t.Fatalf("expected 0 trap hits, leaked redirect %d times", trapHits.Load())
+	}
+
+	_, err = c.GetBillingPacks(context.Background())
+	if !errors.As(err, &apiErr) || apiErr.Code != "invalid_response" {
+		t.Fatalf("expected invalid_response on non-JSON 200, got %v", err)
+	}
+
+	job, err := c.GetJob(context.Background(), "job/../../admin")
+	if err != nil || !strings.Contains(job.JobID, "job%2F..%2F..%2Fadmin") {
+		t.Fatalf("expected escaped job_id, got job=%+v err=%v", job, err)
+	}
+}

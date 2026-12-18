@@ -49,6 +49,13 @@ func main() {
 }
 ```
 
+## File Uploads, Raw Captions & Error Helpers
+
+- Pass `""` to `spork.NewClient("", spork.WithAutoIdempotencyKey(true))` to read `SPORK_API_KEY` from the environment.
+- Multipart file upload helpers: `RemoveBackgroundFile`, `RemoveBackgroundFileBinary`, `ImageTransformFile`, `ImageTransformFileBinary`, `TranscribeFile`, `TranscribeFileRaw`.
+- Raw caption output: `TranscribeRaw` and `TranscribeFileRaw` return `*spork.RawTextResult`.
+- Queue-worker error helpers on `*spork.APIError`: `IsRetryable()`, `IsRateLimited()`, `IsInsufficientCredits()`.
+
 ## Live Smoke Test
 
 ```bash
