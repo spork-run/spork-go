@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -53,10 +55,23 @@ func WithBaseURL(baseURL string) Option {
 	}
 }
 
+// WithHTTPClient replaces the underlying *http.Client entirely.
+// Note: callers using WithHTTPClient are responsible for their own timeout and CheckRedirect policy;
+// prefer WithHTTPTransport to inject tracing/proxy RoundTrippers while keeping SDK defaults.
 func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *Client) {
 		if httpClient != nil {
 			c.httpClient = httpClient
+		}
+	}
+}
+
+// WithHTTPTransport sets a custom http.RoundTripper (e.g. otelhttp) while preserving
+// WithTimeout and the SDK's no-redirect CheckRedirect guard.
+func WithHTTPTransport(rt http.RoundTripper) Option {
+	return func(c *Client) {
+		if rt != nil {
+			c.transport = rt
 		}
 	}
 }
@@ -91,6 +106,7 @@ type Client struct {
 	apiKey             string
 	baseURL            string
 	httpClient         *http.Client
+	transport          http.RoundTripper
 	timeout            time.Duration
 	maxRetries         int
 	autoIdempotencyKey bool
@@ -121,7 +137,8 @@ func NewClient(apiKey string, opts ...Option) (*Client, error) {
 	}
 	if c.httpClient == nil {
 		c.httpClient = &http.Client{
-			Timeout: c.timeout,
+			Timeout:   c.timeout,
+			Transport: c.transport,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -164,15 +181,17 @@ func encodeMultipart(fileField string, fileBytes []byte, filename, fileContentTy
 	if fileContentType == "" {
 		fileContentType = "application/octet-stream"
 	}
-	safeName := strings.NewReplacer(`"`, "", "\r", "", "\n", "").Replace(filename)
+	cleanHeader := strings.NewReplacer(`"`, "", "\r", "", "\n", "")
+	safeName := cleanHeader.Replace(filename)
 	if safeName == "" {
 		safeName = "upload"
 	}
+	safeCT := strings.NewReplacer("\r", "", "\n", "").Replace(fileContentType)
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	h := make(textproto.MIMEHeader)
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, safeName))
-	h.Set("Content-Type", fileContentType)
+	h.Set("Content-Type", safeCT)
 	part, err := w.CreatePart(h)
 	if err != nil {
 		return "", nil, err
@@ -185,25 +204,27 @@ func encodeMultipart(fileField string, fileBytes []byte, filename, fileContentTy
 			continue
 		}
 		var strVal string
-		switch val := v.(type) {
-		case string:
-			strVal = val
-		case bool:
-			if val {
+		rv := reflect.ValueOf(v)
+		switch {
+		case rv.Kind() == reflect.String:
+			// Handles both string and defined string enums (e.g. ImageFormat, TranscribeFormat).
+			strVal = rv.String()
+		case rv.Kind() == reflect.Bool:
+			if rv.Bool() {
 				strVal = "true"
 			} else {
 				strVal = "false"
 			}
-		case int, int64, float64:
-			strVal = fmt.Sprint(val)
+		case rv.Kind() >= reflect.Int && rv.Kind() <= reflect.Float64:
+			strVal = fmt.Sprint(v)
 		default:
-			encoded, err := json.Marshal(val)
+			encoded, err := json.Marshal(v)
 			if err != nil {
 				return "", nil, err
 			}
 			strVal = string(encoded)
 		}
-		if err := w.WriteField(k, strVal); err != nil {
+		if err := w.WriteField(cleanHeader.Replace(k), strVal); err != nil {
 			return "", nil, err
 		}
 	}
@@ -282,13 +303,16 @@ func (c *Client) execute(ctx context.Context, method, path string, rawBody []byt
 			if !canRetry || i == attempts-1 || ctx.Err() != nil {
 				return 0, nil, nil, readErr
 			}
+			if sleepErr := sleepCtx(ctx, backoffDelay(i, nil)); sleepErr != nil {
+				return 0, nil, nil, sleepErr
+			}
 			continue
 		}
 		lastStatus = resp.StatusCode
 		lastHeaders = resp.Header
 		lastBody = bodyBytes
 
-		if !canRetry || i == attempts-1 || (resp.StatusCode != 429 && resp.StatusCode != 502 && resp.StatusCode != 503) {
+		if !canRetry || i == attempts-1 || (resp.StatusCode != 429 && resp.StatusCode != 502 && resp.StatusCode != 503 && resp.StatusCode != 504) {
 			return lastStatus, lastHeaders, lastBody, nil
 		}
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
@@ -308,26 +332,29 @@ func parseRetryAfter(v string) *int {
 	if v == "" {
 		return nil
 	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 {
-		return nil
+	if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+		return &n
 	}
-	return &n
+	if t, err := http.ParseTime(v); err == nil {
+		sec := int(time.Until(t).Seconds())
+		if sec < 0 {
+			sec = 0
+		}
+		return &sec
+	}
+	return nil
 }
 
 func backoffDelay(attempt int, retryAfter *int) time.Duration {
+	jitter := time.Duration(rand.IntN(400)) * time.Millisecond
 	if retryAfter != nil && *retryAfter > 0 {
-		d := time.Duration(*retryAfter) * time.Second
-		if d > 15*time.Second {
-			return 15 * time.Second
-		}
-		return d
+		return time.Duration(*retryAfter)*time.Second + jitter
 	}
 	d := time.Duration(300*(1<<attempt)) * time.Millisecond
 	if d > 4*time.Second {
-		return 4 * time.Second
+		d = 4 * time.Second
 	}
-	return d
+	return d + jitter
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -355,6 +382,10 @@ func decodeAPIError(status int, headers http.Header, body []byte) error {
 	if msg == "" {
 		msg = fmt.Sprintf("Spork API error (HTTP %d)", status)
 	}
+	rawBody := string(body)
+	if len(rawBody) > 2000 {
+		rawBody = rawBody[:2000]
+	}
 	return &APIError{
 		Status:            status,
 		Code:              code,
@@ -362,6 +393,7 @@ func decodeAPIError(status int, headers http.Header, body []byte) error {
 		RequestID:         headers.Get("X-Request-Id"),
 		RetryAfterSeconds: parseRetryAfter(headers.Get("Retry-After")),
 		Details:           details,
+		RawBody:           rawBody,
 	}
 }
 

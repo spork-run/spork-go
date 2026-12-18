@@ -156,7 +156,7 @@ func TestHTML502ErrorPage(t *testing.T) {
 }
 
 func TestMultipartFileUploads(t *testing.T) {
-	var seenField, seenFilename, seenMode string
+	var seenField, seenFilename, seenMode, seenFormat string
 	var seenBytes []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
@@ -165,6 +165,11 @@ func TestMultipartFileUploads(t *testing.T) {
 			return
 		}
 		seenMode = r.FormValue("response")
+		if v := r.FormValue("format"); v != "" {
+			seenFormat = v
+		} else {
+			seenFormat = r.FormValue("response_format")
+		}
 		for _, field := range []string{"image_file", "file"} {
 			f, fh, err := r.FormFile(field)
 			if err == nil {
@@ -196,9 +201,9 @@ func TestMultipartFileUploads(t *testing.T) {
 
 	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 
-	bg, err := c.RemoveBackgroundFile(context.Background(), []byte("PNGDATA"), "photo.png", "image/png", map[string]any{"crop": true}, nil)
-	if err != nil || bg.JobID != "job_bg" || seenField != "image_file" || seenFilename != "photo.png" || string(seenBytes) != "PNGDATA" || seenMode != "json" {
-		t.Fatalf("bg-remove multipart failed: bg=%+v field=%q file=%q mode=%q err=%v", bg, seenField, seenFilename, seenMode, err)
+	bg, err := c.RemoveBackgroundFile(context.Background(), []byte("PNGDATA"), "photo.png", "image/png", map[string]any{"crop": true, "format": ImageFormatPng}, nil)
+	if err != nil || bg.JobID != "job_bg" || seenField != "image_file" || seenFilename != "photo.png" || string(seenBytes) != "PNGDATA" || seenMode != "json" || seenFormat != "png" {
+		t.Fatalf("bg-remove multipart failed: bg=%+v field=%q file=%q mode=%q fmt=%q err=%v", bg, seenField, seenFilename, seenMode, seenFormat, err)
 	}
 
 	imgBin, err := c.ImageTransformFileBinary(context.Background(), []byte("JPGDATA"), "hero.jpg", "image/jpeg", map[string]any{"width": 600}, nil)
@@ -206,9 +211,9 @@ func TestMultipartFileUploads(t *testing.T) {
 		t.Fatalf("image binary multipart failed: bin=%+v field=%q mode=%q err=%v", imgBin, seenField, seenMode, err)
 	}
 
-	raw, err := c.TranscribeFileRaw(context.Background(), []byte("MP3DATA"), "clip.mp3", "audio/mpeg", map[string]any{"format": "vtt"}, nil)
-	if err != nil || !strings.HasPrefix(raw.Text, "WEBVTT") || seenField != "file" || seenMode != "raw" || raw.JobID != "job_vtt" {
-		t.Fatalf("transcribe raw multipart failed: raw=%+v field=%q mode=%q err=%v", raw, seenField, seenMode, err)
+	raw, err := c.TranscribeFileRaw(context.Background(), []byte("MP3DATA"), "clip.mp3", "audio/mpeg", map[string]any{"response_format": TranscribeFormatVtt}, nil)
+	if err != nil || !strings.HasPrefix(raw.Text, "WEBVTT") || seenField != "file" || seenMode != "raw" || seenFormat != "vtt" || raw.JobID != "job_vtt" {
+		t.Fatalf("transcribe raw multipart failed: raw=%+v field=%q mode=%q fmt=%q err=%v", raw, seenField, seenMode, seenFormat, err)
 	}
 }
 
@@ -293,6 +298,25 @@ func TestBatchConcurrencyOrderAndError(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("expected batch error propagation, got %v", err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = Batch(canceledCtx, []int{1, 2, 3}, 2, func(ctx context.Context, n int) (int, error) {
+		return n, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on pre-canceled Batch, got %v", err)
+	}
+
+	settled := BatchSettled(context.Background(), []int{1, 2, 3}, 2, func(ctx context.Context, n int) (int, error) {
+		if n == 2 {
+			return 0, errors.New("item2_err")
+		}
+		return n * 10, nil
+	})
+	if settled[0].Err != nil || settled[0].Value != 10 || settled[1].Err == nil || settled[2].Err != nil || settled[2].Value != 30 {
+		t.Fatalf("unexpected BatchSettled results: %+v", settled)
 	}
 }
 
@@ -387,5 +411,17 @@ func TestRefuses302RedirectAndEscapesJobID(t *testing.T) {
 	job, err := c.GetJob(context.Background(), "job/../../admin")
 	if err != nil || !strings.Contains(job.JobID, "job%2F..%2F..%2Fadmin") {
 		t.Fatalf("expected escaped job_id, got job=%+v err=%v", job, err)
+	}
+
+	secret := "whsec_evt"
+	ts := int64(1760000000)
+	payload := []byte(`{"event":"job.succeeded","job_id":"job_99"}`)
+	sig := signWebhook(secret, ts, payload)
+	evt, err := ParseWebhookEvent(payload, "t=1760000000,v1="+sig, secret, 300, ts)
+	if err != nil || evt.JobID != "job_99" || evt.Event != "job.succeeded" {
+		t.Fatalf("ParseWebhookEvent failed: evt=%+v err=%v", evt, err)
+	}
+	if _, err := ParseWebhookEvent(payload, "invalid", secret, 300, ts); !errors.Is(err, ErrInvalidWebhookSignature) {
+		t.Fatalf("expected ErrInvalidWebhookSignature, got %v", err)
 	}
 }

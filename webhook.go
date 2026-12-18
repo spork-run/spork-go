@@ -4,10 +4,29 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// HeaderWebhookSignature is the HTTP header carrying Spork's HMAC signature.
+const HeaderWebhookSignature = "X-Spork-Signature"
+
+// ErrInvalidWebhookSignature is returned by ParseWebhookEvent when signature verification fails.
+var ErrInvalidWebhookSignature = errors.New("spork: invalid or expired X-Spork-Signature header")
+
+// WebhookEvent represents a signed Spork webhook JSON payload.
+type WebhookEvent struct {
+	Event       string  `json:"event"`
+	JobID       string  `json:"job_id,omitempty"`
+	Tool        string  `json:"tool,omitempty"`
+	Status      string  `json:"status,omitempty"`
+	URL         *string `json:"url,omitempty"`
+	ExpiresAt   *string `json:"expires_at,omitempty"`
+	CreditsUsed int64   `json:"credits_used,omitempty"`
+}
 
 // VerifyWebhookSignature verifies an X-Spork-Signature header (`t=<unix>,v1=<hex>`) in constant time.
 func VerifyWebhookSignature(rawBody []byte, signatureHeader, webhookSecret string, toleranceSeconds int64, nowUnix ...int64) bool {
@@ -63,4 +82,16 @@ func VerifyWebhookSignature(rawBody []byte, signatureHeader, webhookSecret strin
 		}
 	}
 	return false
+}
+
+// ParseWebhookEvent verifies X-Spork-Signature and unmarshals the JSON WebhookEvent.
+func ParseWebhookEvent(rawBody []byte, signatureHeader, webhookSecret string, toleranceSeconds int64, nowUnix ...int64) (*WebhookEvent, error) {
+	if !VerifyWebhookSignature(rawBody, signatureHeader, webhookSecret, toleranceSeconds, nowUnix...) {
+		return nil, ErrInvalidWebhookSignature
+	}
+	var evt WebhookEvent
+	if err := json.Unmarshal(rawBody, &evt); err != nil {
+		return nil, err
+	}
+	return &evt, nil
 }
