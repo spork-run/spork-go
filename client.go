@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	SDKVersion = "0.1.0"
+	SDKVersion = "0.1.1"
 	sdkHeader  = "spork-go/" + SDKVersion
 )
 
