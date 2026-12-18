@@ -201,7 +201,7 @@ func TestMultipartFileUploads(t *testing.T) {
 
 	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 
-	bg, err := c.RemoveBackgroundFile(context.Background(), []byte("PNGDATA"), "photo.png", "image/png", map[string]any{"crop": true, "format": ImageFormatPng}, nil)
+	bg, err := c.RemoveBackgroundFile(context.Background(), []byte("PNGDATA"), "photo.png", "image/png", map[string]any{"crop": true, "format": ImageFormatPNG}, nil)
 	if err != nil || bg.JobID != "job_bg" || seenField != "image_file" || seenFilename != "photo.png" || string(seenBytes) != "PNGDATA" || seenMode != "json" || seenFormat != "png" {
 		t.Fatalf("bg-remove multipart failed: bg=%+v field=%q file=%q mode=%q fmt=%q err=%v", bg, seenField, seenFilename, seenMode, seenFormat, err)
 	}
@@ -211,7 +211,7 @@ func TestMultipartFileUploads(t *testing.T) {
 		t.Fatalf("image binary multipart failed: bin=%+v field=%q mode=%q err=%v", imgBin, seenField, seenMode, err)
 	}
 
-	raw, err := c.TranscribeFileRaw(context.Background(), []byte("MP3DATA"), "clip.mp3", "audio/mpeg", map[string]any{"response_format": TranscribeFormatVtt}, nil)
+	raw, err := c.TranscribeFileRaw(context.Background(), []byte("MP3DATA"), "clip.mp3", "audio/mpeg", map[string]any{"response_format": TranscribeFormatVTT}, nil)
 	if err != nil || !strings.HasPrefix(raw.Text, "WEBVTT") || seenField != "file" || seenMode != "raw" || seenFormat != "vtt" || raw.JobID != "job_vtt" {
 		t.Fatalf("transcribe raw multipart failed: raw=%+v field=%q mode=%q fmt=%q err=%v", raw, seenField, seenMode, seenFormat, err)
 	}

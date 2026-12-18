@@ -43,7 +43,7 @@ func main() {
 	}
 	fmt.Printf("2. EstimateCost: credits=%d usd=%.4f\n", quote.Credits, quote.USD)
 
-	tools := []spork.Tool{spork.ToolScreenshot, spork.ToolHtmlToPdf, spork.ToolUrlToMarkdown}
+	tools := []spork.Tool{spork.ToolScreenshot, spork.ToolHTMLToPDF, spork.ToolURLToMarkdown}
 	settled := spork.BatchSettled(ctx, tools, 3, func(ctx context.Context, t spork.Tool) (*spork.EstimateCostResponse, error) {
 		return client.EstimateCost(ctx, spork.EstimateCostRequest{Tool: spork.Ptr(string(t))})
 	})
@@ -99,7 +99,7 @@ func main() {
 	webp, err := client.ImageTransformFileBinary(ctx, tinyPNG, "tiny.png", "image/png", map[string]any{
 		"width":  16,
 		"height": 16,
-		"format": spork.ImageFormatWebp,
+		"format": spork.ImageFormatWebP,
 		"store":  false,
 	}, nil)
 	if err != nil || len(webp.Data) < 12 || !bytes.Equal(webp.Data[:4], []byte("RIFF")) || !bytes.Equal(webp.Data[8:12], []byte("WEBP")) {

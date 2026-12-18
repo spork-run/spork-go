@@ -32,10 +32,10 @@ type Tool string
 const (
 	ToolBgRemove Tool = "bg_remove"
 	ToolImageTransform Tool = "image_transform"
-	ToolHtmlToPdf Tool = "html_to_pdf"
+	ToolHTMLToPDF Tool = "html_to_pdf"
 	ToolScreenshot Tool = "screenshot"
-	ToolUrlToMarkdown Tool = "url_to_markdown"
-	ToolUrlToJson Tool = "url_to_json"
+	ToolURLToMarkdown Tool = "url_to_markdown"
+	ToolURLToJSON Tool = "url_to_json"
 	ToolTranscribe Tool = "transcribe"
 	ToolImageGenerate Tool = "image_generate"
 )
@@ -76,7 +76,7 @@ type ImageResolution string
 
 const (
 	ImageResolutionStandard ImageResolution = "standard"
-	ImageResolutionHd ImageResolution = "hd"
+	ImageResolutionHD ImageResolution = "hd"
 )
 
 type ViewportPreset string
@@ -90,18 +90,18 @@ const (
 type ImageFormat string
 
 const (
-	ImageFormatPng ImageFormat = "png"
-	ImageFormatJpeg ImageFormat = "jpeg"
-	ImageFormatWebp ImageFormat = "webp"
-	ImageFormatAvif ImageFormat = "avif"
+	ImageFormatPNG ImageFormat = "png"
+	ImageFormatJPEG ImageFormat = "jpeg"
+	ImageFormatWebP ImageFormat = "webp"
+	ImageFormatAVIF ImageFormat = "avif"
 )
 
 type ScreenshotType string
 
 const (
-	ScreenshotTypePng ScreenshotType = "png"
-	ScreenshotTypeJpeg ScreenshotType = "jpeg"
-	ScreenshotTypeWebp ScreenshotType = "webp"
+	ScreenshotTypePNG ScreenshotType = "png"
+	ScreenshotTypeJPEG ScreenshotType = "jpeg"
+	ScreenshotTypeWebP ScreenshotType = "webp"
 )
 
 type FitMode string
@@ -168,8 +168,8 @@ const (
 type TranscribeFormat string
 
 const (
-	TranscribeFormatJson TranscribeFormat = "json"
+	TranscribeFormatJSON TranscribeFormat = "json"
 	TranscribeFormatText TranscribeFormat = "text"
-	TranscribeFormatSrt TranscribeFormat = "srt"
-	TranscribeFormatVtt TranscribeFormat = "vtt"
+	TranscribeFormatSRT TranscribeFormat = "srt"
+	TranscribeFormatVTT TranscribeFormat = "vtt"
 )
