@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -96,7 +99,10 @@ type Client struct {
 func NewClient(apiKey string, opts ...Option) (*Client, error) {
 	key := strings.TrimSpace(apiKey)
 	if key == "" {
-		return nil, errors.New("spork: apiKey must be non-empty")
+		key = strings.TrimSpace(os.Getenv("SPORK_API_KEY"))
+	}
+	if key == "" {
+		return nil, errors.New("spork: apiKey must be non-empty (or set SPORK_API_KEY)")
 	}
 	c := &Client{
 		apiKey:     key,
@@ -154,7 +160,65 @@ func encodeWithMode(payload any, mode string) ([]byte, error) {
 	return json.Marshal(obj)
 }
 
-func (c *Client) execute(ctx context.Context, method, path string, rawBody []byte, accept string, opts *CallOptions) (int, http.Header, []byte, error) {
+func encodeMultipart(fileField string, fileBytes []byte, filename, fileContentType string, fields map[string]any, mode string) (string, []byte, error) {
+	if fileContentType == "" {
+		fileContentType = "application/octet-stream"
+	}
+	safeName := strings.NewReplacer(`"`, "", "\r", "", "\n", "").Replace(filename)
+	if safeName == "" {
+		safeName = "upload"
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, safeName))
+	h.Set("Content-Type", fileContentType)
+	part, err := w.CreatePart(h)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := part.Write(fileBytes); err != nil {
+		return "", nil, err
+	}
+	for k, v := range fields {
+		if v == nil || k == "response" {
+			continue
+		}
+		var strVal string
+		switch val := v.(type) {
+		case string:
+			strVal = val
+		case bool:
+			if val {
+				strVal = "true"
+			} else {
+				strVal = "false"
+			}
+		case int, int64, float64:
+			strVal = fmt.Sprint(val)
+		default:
+			encoded, err := json.Marshal(val)
+			if err != nil {
+				return "", nil, err
+			}
+			strVal = string(encoded)
+		}
+		if err := w.WriteField(k, strVal); err != nil {
+			return "", nil, err
+		}
+	}
+	if mode != "" {
+		if err := w.WriteField("response", mode); err != nil {
+			return "", nil, err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return "", nil, err
+	}
+	return w.FormDataContentType(), buf.Bytes(), nil
+}
+
+func (c *Client) execute(ctx context.Context, method, path string, rawBody []byte, contentType, accept string, opts *CallOptions) (int, http.Header, []byte, error) {
 	cleanPath := path
 	if idx := strings.IndexByte(path, '?'); idx >= 0 {
 		cleanPath = path[:idx]
@@ -192,7 +256,11 @@ func (c *Client) execute(ctx context.Context, method, path string, rawBody []byt
 		req.Header.Set("User-Agent", sdkHeader)
 		req.Header.Set("X-Spork-SDK", sdkHeader)
 		if rawBody != nil {
-			req.Header.Set("Content-Type", "application/json")
+			ct := contentType
+			if ct == "" {
+				ct = "application/json"
+			}
+			req.Header.Set("Content-Type", ct)
 		}
 		if idemKey != "" {
 			req.Header.Set("Idempotency-Key", idemKey)
@@ -297,15 +365,7 @@ func decodeAPIError(status int, headers http.Header, body []byte) error {
 	}
 }
 
-func doJSON[T any](c *Client, ctx context.Context, method, path string, payload any, mode string, opts *CallOptions) (*T, error) {
-	rawBody, err := encodeWithMode(payload, mode)
-	if err != nil {
-		return nil, err
-	}
-	status, headers, body, err := c.execute(ctx, method, path, rawBody, "application/json", opts)
-	if err != nil {
-		return nil, err
-	}
+func decodeJSON[T any](status int, headers http.Header, body []byte) (*T, error) {
 	if status < 200 || status >= 300 {
 		return nil, decodeAPIError(status, headers, body)
 	}
@@ -323,15 +383,7 @@ func doJSON[T any](c *Client, ctx context.Context, method, path string, payload 
 	return &out, nil
 }
 
-func (c *Client) doBinary(ctx context.Context, method, path string, payload any, mode string, opts *CallOptions) (*BinaryResult, error) {
-	rawBody, err := encodeWithMode(payload, mode)
-	if err != nil {
-		return nil, err
-	}
-	status, headers, body, err := c.execute(ctx, method, path, rawBody, "application/octet-stream, image/*, application/pdf", opts)
-	if err != nil {
-		return nil, err
-	}
+func decodeBinary(status int, headers http.Header, body []byte) (*BinaryResult, error) {
 	if status < 200 || status >= 300 {
 		return nil, decodeAPIError(status, headers, body)
 	}
@@ -347,6 +399,47 @@ func (c *Client) doBinary(ctx context.Context, method, path string, payload any,
 		CreditsCharged: credits,
 		ResultURL:      headers.Get("X-Result-Url"),
 	}, nil
+}
+
+func decodeRawText(status int, headers http.Header, body []byte) (*RawTextResult, error) {
+	if status < 200 || status >= 300 {
+		return nil, decodeAPIError(status, headers, body)
+	}
+	credits, _ := strconv.Atoi(headers.Get("X-Credits-Charged"))
+	ct := headers.Get("Content-Type")
+	if ct == "" {
+		ct = "text/plain; charset=utf-8"
+	}
+	return &RawTextResult{
+		Text:           string(body),
+		ContentType:    ct,
+		JobID:          headers.Get("X-Job-Id"),
+		CreditsCharged: credits,
+	}, nil
+}
+
+func doJSON[T any](c *Client, ctx context.Context, method, path string, payload any, mode string, opts *CallOptions) (*T, error) {
+	rawBody, err := encodeWithMode(payload, mode)
+	if err != nil {
+		return nil, err
+	}
+	status, headers, body, err := c.execute(ctx, method, path, rawBody, "application/json", "application/json", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeJSON[T](status, headers, body)
+}
+
+func (c *Client) doBinary(ctx context.Context, method, path string, payload any, mode string, opts *CallOptions) (*BinaryResult, error) {
+	rawBody, err := encodeWithMode(payload, mode)
+	if err != nil {
+		return nil, err
+	}
+	status, headers, body, err := c.execute(ctx, method, path, rawBody, "application/json", "application/octet-stream, image/*, application/pdf", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeBinary(status, headers, body)
 }
 
 func (c *Client) GetBalance(ctx context.Context) (*GetBalanceResponse, error) {
@@ -415,12 +508,60 @@ func (c *Client) RemoveBackgroundBinary(ctx context.Context, req RemoveBackgroun
 	return c.doBinary(ctx, http.MethodPost, EndpointBgRemove, req, "binary", opts)
 }
 
+func (c *Client) RemoveBackgroundFile(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*RemoveBackgroundResponse, error) {
+	ct, body, err := encodeMultipart("image_file", fileBytes, filename, contentType, fields, "json")
+	if err != nil {
+		return nil, err
+	}
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointBgRemove, body, ct, "application/json", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeJSON[RemoveBackgroundResponse](status, headers, raw)
+}
+
+func (c *Client) RemoveBackgroundFileBinary(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*BinaryResult, error) {
+	ct, body, err := encodeMultipart("image_file", fileBytes, filename, contentType, fields, "binary")
+	if err != nil {
+		return nil, err
+	}
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointBgRemove, body, ct, "application/octet-stream, image/*", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeBinary(status, headers, raw)
+}
+
 func (c *Client) ImageTransform(ctx context.Context, req TransformImageRequest, opts *CallOptions) (*TransformImageResponse, error) {
 	return doJSON[TransformImageResponse](c, ctx, http.MethodPost, EndpointImage, req, "json", opts)
 }
 
 func (c *Client) ImageTransformBinary(ctx context.Context, req TransformImageRequest, opts *CallOptions) (*BinaryResult, error) {
 	return c.doBinary(ctx, http.MethodPost, EndpointImage, req, "binary", opts)
+}
+
+func (c *Client) ImageTransformFile(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*TransformImageResponse, error) {
+	ct, body, err := encodeMultipart("image_file", fileBytes, filename, contentType, fields, "json")
+	if err != nil {
+		return nil, err
+	}
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointImage, body, ct, "application/json", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeJSON[TransformImageResponse](status, headers, raw)
+}
+
+func (c *Client) ImageTransformFileBinary(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*BinaryResult, error) {
+	ct, body, err := encodeMultipart("image_file", fileBytes, filename, contentType, fields, "binary")
+	if err != nil {
+		return nil, err
+	}
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointImage, body, ct, "application/octet-stream, image/*", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeBinary(status, headers, raw)
 }
 
 func (c *Client) HTMLToPDF(ctx context.Context, req HtmlToPdfRequest, opts *CallOptions) (*HtmlToPdfResponse, error) {
@@ -448,7 +589,43 @@ func (c *Client) URLToJSON(ctx context.Context, req UrlToJsonRequest, opts *Call
 }
 
 func (c *Client) Transcribe(ctx context.Context, req TranscribeAudioRequest, opts *CallOptions) (*TranscribeAudioResponse, error) {
-	return doJSON[TranscribeAudioResponse](c, ctx, http.MethodPost, EndpointTranscribe, req, "", opts)
+	return doJSON[TranscribeAudioResponse](c, ctx, http.MethodPost, EndpointTranscribe, req, "json", opts)
+}
+
+func (c *Client) TranscribeRaw(ctx context.Context, req TranscribeAudioRequest, opts *CallOptions) (*RawTextResult, error) {
+	rawBody, err := encodeWithMode(req, "raw")
+	if err != nil {
+		return nil, err
+	}
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointTranscribe, rawBody, "application/json", "text/plain, text/vtt, application/x-subrip", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRawText(status, headers, raw)
+}
+
+func (c *Client) TranscribeFile(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*TranscribeAudioResponse, error) {
+	ct, body, err := encodeMultipart("file", fileBytes, filename, contentType, fields, "json")
+	if err != nil {
+		return nil, err
+	}
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointTranscribe, body, ct, "application/json", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeJSON[TranscribeAudioResponse](status, headers, raw)
+}
+
+func (c *Client) TranscribeFileRaw(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*RawTextResult, error) {
+	ct, body, err := encodeMultipart("file", fileBytes, filename, contentType, fields, "raw")
+	if err != nil {
+		return nil, err
+	}
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointTranscribe, body, ct, "text/plain, text/vtt, application/x-subrip", opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRawText(status, headers, raw)
 }
 
 func (c *Client) GenerateImage(ctx context.Context, req GenerateImageRequest, opts *CallOptions) (*GenerateImageResponse, error) {
