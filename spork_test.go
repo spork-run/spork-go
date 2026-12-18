@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func signWebhook(secret string, ts int64, body []byte) string {
@@ -124,10 +125,17 @@ func TestBailsOutOnLongRetryAfterAndNoRetryWithoutKey(t *testing.T) {
 	}
 
 	calls.Store(0)
-	c2, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
-	_, _ = c2.Screenshot(context.Background(), ScreenshotWebsiteRequest{URL: Ptr("https://example.com")}, nil)
-	if calls.Load() != 1 {
-		t.Fatalf("non-idempotent POST must not retry, got %d calls", calls.Load())
+	srv503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(503)
+		_, _ = w.Write([]byte(`{"error":"service_unavailable","message":"Busy"}`))
+	}))
+	defer srv503.Close()
+
+	c2, _ := NewClient("spork_live_abc", WithBaseURL(srv503.URL), WithMaxRetries(2), WithHTTPClient(srv503.Client()))
+	_, err = c2.Screenshot(context.Background(), ScreenshotWebsiteRequest{URL: Ptr("https://example.com")}, nil)
+	if !errors.As(err, &apiErr) || apiErr.Status != 503 || !apiErr.IsRetryable() || calls.Load() != 1 {
+		t.Fatalf("non-idempotent POST must not retry on 503, got calls=%d err=%v", calls.Load(), err)
 	}
 }
 
@@ -252,11 +260,24 @@ func TestBinaryDeleteAndTranscribeRaw(t *testing.T) {
 
 func TestBatchConcurrencyOrderAndError(t *testing.T) {
 	items := []int{1, 2, 3, 4, 5, 6}
+	var inFlight, maxSeen atomic.Int32
 	out, err := Batch(context.Background(), items, 2, func(ctx context.Context, n int) (int, error) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxSeen.Load()
+			if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(time.Duration(7-n) * 4 * time.Millisecond)
+		inFlight.Add(-1)
 		return n * 10, nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if maxSeen.Load() > 2 {
+		t.Fatalf("batch exceeded concurrency limit 2: maxSeen=%d", maxSeen.Load())
 	}
 	for i, v := range out {
 		if v != items[i]*10 {
@@ -281,8 +302,14 @@ func TestVerifyWebhookSignatureRotatedUTF8AndFuzz(t *testing.T) {
 	ts := int64(1760000000)
 	sig := signWebhook(secret, ts, body)
 
-	if !VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts+5) {
-		t.Fatal("expected valid UTF-8 signature")
+	if !VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts+300) {
+		t.Fatal("expected exact +300s boundary to pass")
+	}
+	if !VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts-300) {
+		t.Fatal("expected exact -300s boundary to pass")
+	}
+	if !VerifyWebhookSignature(body, "t=1760000000,v1="+strings.ToUpper(sig), secret, 300, ts) {
+		t.Fatal("expected uppercase hex signature to pass")
 	}
 	rotated := "t=1760000000,v1=" + strings.Repeat("0", 64) + ",v1=" + sig
 	if !VerifyWebhookSignature(body, rotated, secret, 300, ts+5) {
@@ -295,8 +322,11 @@ func TestVerifyWebhookSignatureRotatedUTF8AndFuzz(t *testing.T) {
 	if VerifyWebhookSignature(append(append([]byte{}, body...), ' '), "t=1760000000,v1="+sig, secret, 300, ts+5) {
 		t.Fatal("expected tampered body to fail")
 	}
-	if VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts+500) {
-		t.Fatal("expected expired signature to fail")
+	if VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts+301) {
+		t.Fatal("expected +301s expired signature to fail")
+	}
+	if VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts-301) {
+		t.Fatal("expected -301s future signature to fail")
 	}
 
 	fuzz := []string{"", "t=", "v1=zz", "t=abc,v1=deadbeef", "t=-1,v1=" + sig, "t=1760000000,v2=" + sig}
