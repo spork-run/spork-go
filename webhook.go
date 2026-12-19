@@ -1,6 +1,7 @@
 package spork
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -17,7 +18,22 @@ const (
 	HeaderWebhookID        = "webhook-id"
 	HeaderWebhookTimestamp = "webhook-timestamp"
 	HeaderWebhookSignature = "webhook-signature"
+
+	maxWebhookIDLength       = 256
+	maxSignatureHeaderLength = 4096
 )
+
+func isSafeWebhookID(id string) bool {
+	if id == "" || len(id) > maxWebhookIDLength {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] <= 0x20 || id[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
 
 // ErrInvalidWebhookSignature is returned by ParseWebhookEvent when signature verification fails.
 var ErrInvalidWebhookSignature = errors.New("spork: invalid or expired Standard Webhooks signature")
@@ -77,7 +93,7 @@ func VerifyWebhookSignature(rawBody []byte, headers http.Header, webhookSecret s
 	webhookID := strings.TrimSpace(headers.Get(HeaderWebhookID))
 	webhookTS := strings.TrimSpace(headers.Get(HeaderWebhookTimestamp))
 	webhookSig := strings.TrimSpace(headers.Get(HeaderWebhookSignature))
-	if webhookID == "" || webhookTS == "" || webhookSig == "" {
+	if !isSafeWebhookID(webhookID) || webhookTS == "" || webhookSig == "" || len(webhookSig) > maxSignatureHeaderLength {
 		return false
 	}
 	if !isASCIIDigits(webhookTS) {
@@ -105,11 +121,14 @@ func VerifyWebhookSignature(rawBody []byte, headers http.Header, webhookSecret s
 	var sigs [][]byte
 	for _, part := range strings.Fields(webhookSig) {
 		ver, b64, ok := strings.Cut(part, ",")
-		if !ok || ver != "v1" || len(sigs) >= 5 {
+		if !ok || ver != "v1" {
 			continue
 		}
 		if decoded, ok := decodeBase64Strict(b64); ok && len(decoded) == 32 {
 			sigs = append(sigs, decoded)
+			if len(sigs) >= 5 {
+				break
+			}
 		}
 	}
 	if len(sigs) == 0 {
@@ -133,8 +152,12 @@ func ParseWebhookEvent(rawBody []byte, headers http.Header, webhookSecret string
 	if !VerifyWebhookSignature(rawBody, headers, webhookSecret, toleranceSeconds, nowUnix...) {
 		return nil, ErrInvalidWebhookSignature
 	}
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("spork: webhook payload must be a JSON object")
+	}
 	var evt WebhookEvent
-	if err := json.Unmarshal(rawBody, &evt); err != nil {
+	if err := json.Unmarshal(trimmed, &evt); err != nil {
 		return nil, err
 	}
 	return &evt, nil

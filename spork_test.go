@@ -498,4 +498,16 @@ func TestEphyraParity503RetryAfterStrictWebhookAndCRLF(t *testing.T) {
 	if VerifyWebhookSignature(body, mkWebhookHeaders(id, fmt.Sprintf("%d", ts), "v1,"+sig), secret, -1, ts) {
 		t.Fatal("expected negative tolerance to fail")
 	}
+	// v0.2.0 hardening: unsafe webhook-id, >4096 signature header, and signed JSON null/array rejection
+	if VerifyWebhookSignature(body, mkWebhookHeaders("dlv_bad id", fmt.Sprintf("%d", ts), "v1,"+sig), secret, 300, ts) {
+		t.Fatal("expected whitespace webhook-id to fail")
+	}
+	if VerifyWebhookSignature(body, mkWebhookHeaders(id, fmt.Sprintf("%d", ts), "v1,"+sig+" "+strings.Repeat("x", 4100)), secret, 300, ts) {
+		t.Fatal("expected oversized webhook-signature header to fail")
+	}
+	nullBody := []byte("null")
+	nullSig := signWebhookKey(rawKey, id, ts, nullBody)
+	if _, err := ParseWebhookEvent(nullBody, mkWebhookHeaders(id, fmt.Sprintf("%d", ts), "v1,"+nullSig), secret, 300, ts); err == nil {
+		t.Fatal("expected ParseWebhookEvent to reject signed JSON null")
+	}
 }
