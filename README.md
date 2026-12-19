@@ -76,9 +76,10 @@ func main() {
 ## Verify Webhook Signatures
 
 ```go
+// Verifies Standard Webhooks headers (webhook-id, webhook-timestamp, webhook-signature)
 event, err := spork.ParseWebhookEvent(
 	rawBody,
-	r.Header.Get(spork.HeaderWebhookSignature),
+	r.Header,
 	os.Getenv("SPORK_WEBHOOK_SECRET"),
 	0, // default 5-minute replay tolerance
 )

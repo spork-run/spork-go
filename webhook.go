@@ -3,19 +3,24 @@ package spork
 import (
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// HeaderWebhookSignature is the HTTP header carrying Spork's HMAC signature.
-const HeaderWebhookSignature = "X-Spork-Signature"
+// Standard Webhooks HTTP header names.
+const (
+	HeaderWebhookID        = "webhook-id"
+	HeaderWebhookTimestamp = "webhook-timestamp"
+	HeaderWebhookSignature = "webhook-signature"
+)
 
 // ErrInvalidWebhookSignature is returned by ParseWebhookEvent when signature verification fails.
-var ErrInvalidWebhookSignature = errors.New("spork: invalid or expired X-Spork-Signature header")
+var ErrInvalidWebhookSignature = errors.New("spork: invalid or expired Standard Webhooks signature")
 
 // WebhookEvent represents a signed Spork webhook JSON payload.
 type WebhookEvent struct {
@@ -40,43 +45,49 @@ func isASCIIDigits(s string) bool {
 	return true
 }
 
-// VerifyWebhookSignature verifies an X-Spork-Signature header (`t=<unix>,v1=<hex>`) in constant time.
-func VerifyWebhookSignature(rawBody []byte, signatureHeader, webhookSecret string, toleranceSeconds int64, nowUnix ...int64) bool {
-	if signatureHeader == "" || webhookSecret == "" || toleranceSeconds < 0 {
+func decodeBase64Strict(s string) ([]byte, bool) {
+	if s == "" || len(s)%4 != 0 {
+		return nil, false
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil || len(b) == 0 {
+		return nil, false
+	}
+	return b, true
+}
+
+func decodeWebhookSecret(webhookSecret string) []byte {
+	if strings.HasPrefix(webhookSecret, "whsec_") {
+		if decoded, ok := decodeBase64Strict(webhookSecret[6:]); ok {
+			return decoded
+		}
+	}
+	return []byte(webhookSecret)
+}
+
+// VerifyWebhookSignature verifies Standard Webhooks headers (`webhook-id`, `webhook-timestamp`,
+// `webhook-signature`) in constant time using HMAC-SHA256 over `${id}.${timestamp}.${rawBody}`.
+func VerifyWebhookSignature(rawBody []byte, headers http.Header, webhookSecret string, toleranceSeconds int64, nowUnix ...int64) bool {
+	if headers == nil || webhookSecret == "" || toleranceSeconds < 0 {
 		return false
 	}
 	if toleranceSeconds == 0 {
 		toleranceSeconds = 300
 	}
-	var ts int64
-	hasTS := false
-	var sigs []string
-	for _, part := range strings.Split(signatureHeader, ",") {
-		k, v, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if k == "t" {
-			if hasTS || !isASCIIDigits(v) {
-				return false
-			}
-			parsed, err := strconv.ParseInt(v, 10, 64)
-			if err != nil || parsed <= 0 {
-				return false
-			}
-			ts = parsed
-			hasTS = true
-		} else if k == "v1" && len(v) == 64 && len(sigs) < 5 {
-			if _, err := hex.DecodeString(v); err == nil {
-				sigs = append(sigs, strings.ToLower(v))
-			}
-		}
-	}
-	if !hasTS || len(sigs) == 0 {
+	webhookID := strings.TrimSpace(headers.Get(HeaderWebhookID))
+	webhookTS := strings.TrimSpace(headers.Get(HeaderWebhookTimestamp))
+	webhookSig := strings.TrimSpace(headers.Get(HeaderWebhookSignature))
+	if webhookID == "" || webhookTS == "" || webhookSig == "" {
 		return false
 	}
+	if !isASCIIDigits(webhookTS) {
+		return false
+	}
+	ts, err := strconv.ParseInt(webhookTS, 10, 64)
+	if err != nil || ts <= 0 {
+		return false
+	}
+
 	current := time.Now().Unix()
 	if len(nowUnix) > 0 {
 		current = nowUnix[0]
@@ -91,21 +102,35 @@ func VerifyWebhookSignature(rawBody []byte, signatureHeader, webhookSecret strin
 		return false
 	}
 
-	mac := hmac.New(sha256.New, []byte(webhookSecret))
-	mac.Write([]byte(strconv.FormatInt(ts, 10) + "."))
+	var sigs [][]byte
+	for _, part := range strings.Fields(webhookSig) {
+		ver, b64, ok := strings.Cut(part, ",")
+		if !ok || ver != "v1" || len(sigs) >= 5 {
+			continue
+		}
+		if decoded, ok := decodeBase64Strict(b64); ok && len(decoded) == 32 {
+			sigs = append(sigs, decoded)
+		}
+	}
+	if len(sigs) == 0 {
+		return false
+	}
+
+	mac := hmac.New(sha256.New, decodeWebhookSecret(webhookSecret))
+	mac.Write([]byte(webhookID + "." + webhookTS + "."))
 	mac.Write(rawBody)
-	expected := hex.EncodeToString(mac.Sum(nil))
+	expected := mac.Sum(nil)
 	for _, s := range sigs {
-		if hmac.Equal([]byte(s), []byte(expected)) {
+		if hmac.Equal(s, expected) {
 			return true
 		}
 	}
 	return false
 }
 
-// ParseWebhookEvent verifies X-Spork-Signature and unmarshals the JSON WebhookEvent.
-func ParseWebhookEvent(rawBody []byte, signatureHeader, webhookSecret string, toleranceSeconds int64, nowUnix ...int64) (*WebhookEvent, error) {
-	if !VerifyWebhookSignature(rawBody, signatureHeader, webhookSecret, toleranceSeconds, nowUnix...) {
+// ParseWebhookEvent verifies Standard Webhooks headers and unmarshals the JSON WebhookEvent.
+func ParseWebhookEvent(rawBody []byte, headers http.Header, webhookSecret string, toleranceSeconds int64, nowUnix ...int64) (*WebhookEvent, error) {
+	if !VerifyWebhookSignature(rawBody, headers, webhookSecret, toleranceSeconds, nowUnix...) {
 		return nil, ErrInvalidWebhookSignature
 	}
 	var evt WebhookEvent

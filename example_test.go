@@ -4,8 +4,9 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
 	"fmt"
+	"net/http"
 
 	spork "github.com/spork-run/spork-go"
 )
@@ -37,12 +38,18 @@ func ExampleBatch() {
 }
 
 func ExampleVerifyWebhookSignature() {
-	secret := "whsec_example"
+	rawKey := []byte("0123456789abcdef0123456789abcdef")
+	secret := "whsec_" + base64.StdEncoding.EncodeToString(rawKey)
+	id := "dlv_example_1"
+	ts := "1760000000"
 	body := []byte(`{"event":"job.succeeded","job_id":"job_1"}`)
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("1760000000."))
+	mac := hmac.New(sha256.New, rawKey)
+	mac.Write([]byte(id + "." + ts + "."))
 	mac.Write(body)
-	header := "t=1760000000,v1=" + hex.EncodeToString(mac.Sum(nil))
-	fmt.Println(spork.VerifyWebhookSignature(body, header, secret, 300, 1760000010))
+	headers := http.Header{}
+	headers.Set(spork.HeaderWebhookID, id)
+	headers.Set(spork.HeaderWebhookTimestamp, ts)
+	headers.Set(spork.HeaderWebhookSignature, "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	fmt.Println(spork.VerifyWebhookSignature(body, headers, secret, 300, 1760000010))
 	// Output: true
 }

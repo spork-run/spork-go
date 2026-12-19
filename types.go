@@ -30,6 +30,7 @@ type RemoveBackgroundRequest struct {
 	ImageFileB64 *string `json:"image_file_b64,omitempty"`
 	Store *bool `json:"store,omitempty"`
 	WebhookURL *string `json:"webhook_url,omitempty"`
+	WebhookFormat *string `json:"webhook_format,omitempty"`
 }
 
 type RemoveBackgroundResponse struct {
@@ -65,6 +66,7 @@ type TransformImageRequest struct {
 	ImageFileB64 *string `json:"image_file_b64,omitempty"`
 	Store *bool `json:"store,omitempty"`
 	WebhookURL *string `json:"webhook_url,omitempty"`
+	WebhookFormat *string `json:"webhook_format,omitempty"`
 }
 
 type TransformImageResponse struct {
@@ -109,6 +111,7 @@ type HtmlToPdfRequest struct {
 	BlockAds *bool `json:"block_ads,omitempty"`
 	Store *bool `json:"store,omitempty"`
 	WebhookURL *string `json:"webhook_url,omitempty"`
+	WebhookFormat *string `json:"webhook_format,omitempty"`
 }
 
 type HtmlToPdfResponse struct {
@@ -153,6 +156,7 @@ type ScreenshotWebsiteRequest struct {
 	BlockAds *bool `json:"block_ads,omitempty"`
 	Store *bool `json:"store,omitempty"`
 	WebhookURL *string `json:"webhook_url,omitempty"`
+	WebhookFormat *string `json:"webhook_format,omitempty"`
 }
 
 type ScreenshotWebsiteResponse struct {
@@ -184,6 +188,7 @@ type UrlToMarkdownRequest struct {
 	BlockAds *bool `json:"block_ads,omitempty"`
 	Store *bool `json:"store,omitempty"`
 	WebhookURL *string `json:"webhook_url,omitempty"`
+	WebhookFormat *string `json:"webhook_format,omitempty"`
 }
 
 type UrlToMarkdownResponse struct {
@@ -214,6 +219,7 @@ type UrlToJsonRequest struct {
 	BlockAds *bool `json:"block_ads,omitempty"`
 	Store *bool `json:"store,omitempty"`
 	WebhookURL *string `json:"webhook_url,omitempty"`
+	WebhookFormat *string `json:"webhook_format,omitempty"`
 }
 
 type UrlToJsonResponse struct {
@@ -242,6 +248,7 @@ type TranscribeAudioRequest struct {
 	Response *string `json:"response,omitempty"`
 	Store *bool `json:"store,omitempty"`
 	WebhookURL *string `json:"webhook_url,omitempty"`
+	WebhookFormat *string `json:"webhook_format,omitempty"`
 }
 
 type TranscribeAudioResponse struct {
@@ -276,6 +283,7 @@ type GenerateImageRequest struct {
 	ReferenceImageURLs []string `json:"reference_image_urls,omitempty"`
 	Store *bool `json:"store,omitempty"`
 	WebhookURL *string `json:"webhook_url,omitempty"`
+	WebhookFormat *string `json:"webhook_format,omitempty"`
 }
 
 type GenerateImageResponse struct {
@@ -407,6 +415,7 @@ type RotateWebhookSecretResponse struct {
 type TestWebhookResponse struct {
 	DeliveryID string `json:"delivery_id"`
 	Delivered bool `json:"delivered"`
+	Format string `json:"format,omitempty"`
 	Attempts int64 `json:"attempts"`
 	HTTPStatus *int64 `json:"http_status"`
 	LatencyMs int64 `json:"latency_ms"`

@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,11 +18,19 @@ import (
 	"time"
 )
 
-func signWebhook(secret string, ts int64, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(fmt.Sprintf("%d.", ts)))
+func signWebhookKey(key []byte, id string, ts int64, body []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(fmt.Sprintf("%s.%d.", id, ts)))
 	mac.Write(body)
-	return hex.EncodeToString(mac.Sum(nil))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func mkWebhookHeaders(id, ts, sig string) http.Header {
+	h := http.Header{}
+	h.Set(HeaderWebhookID, id)
+	h.Set(HeaderWebhookTimestamp, ts)
+	h.Set(HeaderWebhookSignature, sig)
+	return h
 }
 
 func TestScreenshotHeadersAndIdempotency(t *testing.T) {
@@ -321,44 +329,49 @@ func TestBatchConcurrencyOrderAndError(t *testing.T) {
 }
 
 func TestVerifyWebhookSignatureRotatedUTF8AndFuzz(t *testing.T) {
-	secret := "whsec_test_123"
+	rawKey := []byte("0123456789abcdef0123456789abcdef")
+	secret := "whsec_" + base64.StdEncoding.EncodeToString(rawKey)
+	id := "dlv_0123456789abcdef01234567"
 	body := []byte(`{"event":"job.succeeded","job_id":"job_1","title":"Café 日本語 🚀"}`)
 	ts := int64(1760000000)
-	sig := signWebhook(secret, ts, body)
+	tsStr := "1760000000"
+	sig := signWebhookKey(rawKey, id, ts, body)
+	oldSig := base64.StdEncoding.EncodeToString([]byte("fedcba9876543210fedcba9876543210"))
 
-	if !VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts+300) {
+	if !VerifyWebhookSignature(body, mkWebhookHeaders(id, tsStr, "v1,"+sig), secret, 300, ts+300) {
 		t.Fatal("expected exact +300s boundary to pass")
 	}
-	if !VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts-300) {
+	if !VerifyWebhookSignature(body, mkWebhookHeaders(id, tsStr, "v1,"+sig), secret, 300, ts-300) {
 		t.Fatal("expected exact -300s boundary to pass")
 	}
-	if !VerifyWebhookSignature(body, "t=1760000000,v1="+strings.ToUpper(sig), secret, 300, ts) {
-		t.Fatal("expected uppercase hex signature to pass")
-	}
-	rotated := "t=1760000000,v1=" + strings.Repeat("0", 64) + ",v1=" + sig
-	if !VerifyWebhookSignature(body, rotated, secret, 300, ts+5) {
+	if !VerifyWebhookSignature(body, mkWebhookHeaders(id, tsStr, "v1,"+oldSig+" v1,"+sig), secret, 300, ts+5) {
 		t.Fatal("expected rotated multi-v1 header to verify")
 	}
-	tooMany := "t=1760000000," + strings.Repeat("v1="+strings.Repeat("0", 64)+",", 5) + "v1=" + sig
-	if VerifyWebhookSignature(body, tooMany, secret, 300, ts+5) {
+	legacySecret := "whsec_spork_legacy_secret"
+	legacySig := signWebhookKey([]byte(legacySecret), id, ts, body)
+	if !VerifyWebhookSignature(body, mkWebhookHeaders(id, tsStr, "v1,"+legacySig), legacySecret, 300, ts) {
+		t.Fatal("expected legacy whsec_spork_* UTF-8 secret to verify")
+	}
+	tooMany := strings.Repeat("v1,"+oldSig+" ", 5) + "v1," + sig
+	if VerifyWebhookSignature(body, mkWebhookHeaders(id, tsStr, tooMany), secret, 300, ts+5) {
 		t.Fatal("expected >5 signatures to be rejected")
 	}
-	if VerifyWebhookSignature(append(append([]byte{}, body...), ' '), "t=1760000000,v1="+sig, secret, 300, ts+5) {
+	if VerifyWebhookSignature(append(append([]byte{}, body...), ' '), mkWebhookHeaders(id, tsStr, "v1,"+sig), secret, 300, ts+5) {
 		t.Fatal("expected tampered body to fail")
 	}
-	if VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts+301) {
+	if VerifyWebhookSignature(body, mkWebhookHeaders(id, tsStr, "v1,"+sig), secret, 300, ts+301) {
 		t.Fatal("expected +301s expired signature to fail")
 	}
-	if VerifyWebhookSignature(body, "t=1760000000,v1="+sig, secret, 300, ts-301) {
+	if VerifyWebhookSignature(body, mkWebhookHeaders(id, tsStr, "v1,"+sig), secret, 300, ts-301) {
 		t.Fatal("expected -301s future signature to fail")
 	}
 
-	fuzz := []string{"", "t=", "v1=zz", "t=abc,v1=deadbeef", "t=-1,v1=" + sig, "t=1760000000,v2=" + sig}
+	fuzz := []string{"", "v1,", "v1,zz", "v2," + sig}
 	for i := 0; i < 200; i++ {
-		fuzz = append(fuzz, fmt.Sprintf("t=%d,v1=%s", ts+int64(i%50), strings.Repeat("a", i%70)))
+		fuzz = append(fuzz, "v1,"+strings.Repeat("A", i%60))
 	}
 	for _, h := range fuzz {
-		if VerifyWebhookSignature(body, h, secret, 300, ts+5) {
+		if VerifyWebhookSignature(body, mkWebhookHeaders(id, tsStr, h), secret, 300, ts+5) {
 			t.Fatalf("fuzz header unexpectedly passed: %q", h)
 		}
 	}
@@ -413,15 +426,17 @@ func TestRefuses302RedirectAndEscapesJobID(t *testing.T) {
 		t.Fatalf("expected escaped job_id, got job=%+v err=%v", job, err)
 	}
 
-	secret := "whsec_evt"
+	rawKey := []byte("0123456789abcdef0123456789abcdef")
+	secret := "whsec_" + base64.StdEncoding.EncodeToString(rawKey)
+	id := "dlv_evt_99"
 	ts := int64(1760000000)
 	payload := []byte(`{"event":"job.succeeded","job_id":"job_99"}`)
-	sig := signWebhook(secret, ts, payload)
-	evt, err := ParseWebhookEvent(payload, "t=1760000000,v1="+sig, secret, 300, ts)
+	sig := signWebhookKey(rawKey, id, ts, payload)
+	evt, err := ParseWebhookEvent(payload, mkWebhookHeaders(id, "1760000000", "v1,"+sig), secret, 300, ts)
 	if err != nil || evt.JobID != "job_99" || evt.Event != "job.succeeded" {
 		t.Fatalf("ParseWebhookEvent failed: evt=%+v err=%v", evt, err)
 	}
-	if _, err := ParseWebhookEvent(payload, "invalid", secret, 300, ts); !errors.Is(err, ErrInvalidWebhookSignature) {
+	if _, err := ParseWebhookEvent(payload, mkWebhookHeaders(id, "1760000000", "invalid"), secret, 300, ts); !errors.Is(err, ErrInvalidWebhookSignature) {
 		t.Fatalf("expected ErrInvalidWebhookSignature, got %v", err)
 	}
 }
@@ -464,21 +479,23 @@ func TestEphyraParity503RetryAfterStrictWebhookAndCRLF(t *testing.T) {
 		t.Fatalf("503 Retry-After=86400 slept unexpectedly: %v", time.Since(start))
 	}
 
-	secret := "whsec_strict"
+	rawKey := []byte("0123456789abcdef0123456789abcdef")
+	secret := "whsec_" + base64.StdEncoding.EncodeToString(rawKey)
+	id := "dlv_strict_1"
 	ts := int64(1760000000)
 	body := []byte(`{"event":"job.succeeded"}`)
-	sig := signWebhook(secret, ts, body)
-	for _, bad := range []string{
-		fmt.Sprintf("t=+%d,v1=%s", ts, sig),
-		fmt.Sprintf("t=%d,t=%d,v1=%s", ts, ts, sig),
-		fmt.Sprintf("t=bad,t=%d,v1=%s", ts, sig),
-		fmt.Sprintf("t=0,v1=%s", sig),
+	sig := signWebhookKey(rawKey, id, ts, body)
+	for _, h := range []http.Header{
+		mkWebhookHeaders("", fmt.Sprintf("%d", ts), "v1,"+sig),
+		mkWebhookHeaders(id, fmt.Sprintf("+%d", ts), "v1,"+sig),
+		mkWebhookHeaders(id, "bad", "v1,"+sig),
+		mkWebhookHeaders(id, "0", "v1,"+sig),
 	} {
-		if VerifyWebhookSignature(body, bad, secret, 300, ts) {
-			t.Fatalf("expected malformed webhook header to fail: %q", bad)
+		if VerifyWebhookSignature(body, h, secret, 300, ts) {
+			t.Fatalf("expected malformed webhook header to fail: %+v", h)
 		}
 	}
-	if VerifyWebhookSignature(body, fmt.Sprintf("t=%d,v1=%s", ts, sig), secret, -1, ts) {
+	if VerifyWebhookSignature(body, mkWebhookHeaders(id, fmt.Sprintf("%d", ts), "v1,"+sig), secret, -1, ts) {
 		t.Fatal("expected negative tolerance to fail")
 	}
 }

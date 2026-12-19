@@ -691,8 +691,12 @@ func (c *Client) RotateWebhookSecret(ctx context.Context) (*RotateWebhookSecretR
 	return doJSON[RotateWebhookSecretResponse](c, ctx, http.MethodPost, EndpointWebhookSecretRotate, map[string]any{}, "", nil)
 }
 
-func (c *Client) TestWebhook(ctx context.Context, webhookURL string) (*TestWebhookResponse, error) {
-	return doJSON[TestWebhookResponse](c, ctx, http.MethodPost, EndpointWebhookTest, map[string]any{"webhook_url": webhookURL}, "", nil)
+func (c *Client) TestWebhook(ctx context.Context, webhookURL string, webhookFormat ...string) (*TestWebhookResponse, error) {
+	payload := map[string]any{"webhook_url": webhookURL}
+	if len(webhookFormat) > 0 && webhookFormat[0] != "" {
+		payload["webhook_format"] = webhookFormat[0]
+	}
+	return doJSON[TestWebhookResponse](c, ctx, http.MethodPost, EndpointWebhookTest, payload, "", nil)
 }
 
 func (c *Client) ListWebhookDeliveries(ctx context.Context, limit int) (*ListWebhookDeliveriesResponse, error) {
