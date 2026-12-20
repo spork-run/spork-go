@@ -51,14 +51,14 @@ func TestScreenshotHeadersAndIdempotency(t *testing.T) {
 	res, err := c.Screenshot(context.Background(), ScreenshotWebsiteRequest{
 		URL:            Ptr("https://example.com"),
 		ViewportPreset: Ptr(string(ViewportPresetDesktop)),
-	}, &CallOptions{IdempotencyKey: "idem-1"})
+	}, &CallOptions{IdempotencyKey: "idem-0001"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.JobID != "job_1" || res.CreditsUsed != 1 || res.URL == nil || *res.URL != "https://cdn.spork.run/1.png" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
-	if gotAuth != "Bearer spork_live_abc" || gotIdem != "idem-1" || !strings.HasPrefix(gotSDK, "spork-go/") {
+	if gotAuth != "Bearer spork_live_abc" || gotIdem != "idem-0001" || !strings.HasPrefix(gotSDK, "spork-go/") {
 		t.Fatalf("unexpected headers: auth=%q idem=%q sdk=%q", gotAuth, gotIdem, gotSDK)
 	}
 }
@@ -512,5 +512,200 @@ func TestEphyraParity503RetryAfterStrictWebhookAndCRLF(t *testing.T) {
 	nullSig := signWebhookKey(rawKey, id, ts, nullBody)
 	if _, err := ParseWebhookEvent(nullBody, mkWebhookHeaders(id, fmt.Sprintf("%d", ts), "v1,"+nullSig), secret, 300, ts); err == nil {
 		t.Fatal("expected ParseWebhookEvent to reject signed JSON null")
+	}
+}
+
+func TestTranscribeRawAcceptAndResultHeaders(t *testing.T) {
+	var mu sync.Mutex
+	var accepts, formats []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		accepts = append(accepts, r.Header.Get("Accept"))
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			_ = r.ParseMultipartForm(1 << 20)
+			formats = append(formats, r.FormValue("response_format"))
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Job-Id", "job_txt")
+		w.Header().Set("X-Credits-Charged", "1")
+		w.Header().Set("X-Credits-Remaining", "998")
+		w.Header().Set("X-Result-Url", "https://cdn.spork.run/r/job_txt.txt")
+		w.Header().Set("X-Request-Id", "req_123")
+		w.Header().Set("Idempotent-Replayed", "true")
+		_, _ = w.Write([]byte("Hello"))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	ctx := context.Background()
+	raw, err := c.TranscribeRaw(ctx, TranscribeAudioRequest{AudioURL: Ptr("https://example.com/a.mp3")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.CreditsRemaining != 998 || !raw.IdempotentReplay || raw.RequestID != "req_123" || raw.ResultURL != "https://cdn.spork.run/r/job_txt.txt" {
+		t.Fatalf("raw text headers not decoded: %+v", raw)
+	}
+	if _, err := c.TranscribeRaw(ctx, TranscribeAudioRequest{AudioURL: Ptr("https://example.com/a.mp3"), ResponseFormat: Ptr(string(TranscribeFormatVTT))}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.TranscribeFileRaw(ctx, []byte("MP3"), "a.mp3", "audio/mpeg", map[string]any{"response_format": Ptr("srt")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Without response_format the API picks VTT when Accept lists text/vtt, so plain text must ask only for text/plain.
+	want := []string{"text/plain", "text/vtt", "application/x-subrip"}
+	if len(accepts) != 3 || accepts[0] != want[0] || accepts[1] != want[1] || accepts[2] != want[2] {
+		t.Fatalf("unexpected Accept headers: %q", accepts)
+	}
+	if len(formats) != 1 || formats[0] != "srt" {
+		t.Fatalf("*string multipart field must be sent unquoted, got %q", formats)
+	}
+
+	bin, err := c.ScreenshotBinary(ctx, ScreenshotWebsiteRequest{URL: Ptr("https://example.com")}, nil)
+	if err != nil || bin.CreditsRemaining != 998 || !bin.IdempotentReplay || bin.RequestID != "req_123" {
+		t.Fatalf("binary headers not decoded: %+v err=%v", bin, err)
+	}
+}
+
+func TestMultipartPointerFieldsAndExtraFiles(t *testing.T) {
+	type seen struct {
+		values map[string]string
+		files  map[string]string
+	}
+	var mu sync.Mutex
+	var got []seen
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("parse multipart: %v", err)
+		}
+		s := seen{values: map[string]string{}, files: map[string]string{}}
+		for k, v := range r.MultipartForm.Value {
+			s.values[k] = v[0]
+		}
+		for k, fhs := range r.MultipartForm.File {
+			f, _ := fhs[0].Open()
+			b, _ := io.ReadAll(f)
+			_ = f.Close()
+			s.files[k] = fhs[0].Filename + ":" + fhs[0].Header.Get("Content-Type") + ":" + string(b)
+		}
+		mu.Lock()
+		got = append(got, s)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"job_id":"job_mp","status":"succeeded","credits_used":1}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	_, err := c.RemoveBackgroundFile(context.Background(), []byte("PNG"), "a.png", "image/png", map[string]any{
+		"format":        Ptr("webp"),
+		"width":         Ptr(int64(300)),
+		"crop":          Ptr(true),
+		"bg_color":      (*string)(nil),
+		"bg_image_file": MultipartFile{Data: []byte("BG"), Filename: "bg.jpg", ContentType: "image/jpeg"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.ImageTransformFile(context.Background(), []byte("JPG"), "b.jpg", "image/jpeg", map[string]any{
+		"watermark_file": &MultipartFile{Data: []byte("WM"), Filename: "logo.png"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bg := got[0]
+	if bg.values["format"] != "webp" || bg.values["width"] != "300" || bg.values["crop"] != "true" {
+		t.Fatalf("pointer fields not dereferenced: %+v", bg.values)
+	}
+	if _, ok := bg.values["bg_color"]; ok {
+		t.Fatalf("nil pointer field must be omitted: %+v", bg.values)
+	}
+	if bg.files["image_file"] != "a.png:image/png:PNG" || bg.files["bg_image_file"] != "bg.jpg:image/jpeg:BG" {
+		t.Fatalf("unexpected bg-remove files: %+v", bg.files)
+	}
+	if got[1].files["watermark_file"] != "logo.png:application/octet-stream:WM" {
+		t.Fatalf("unexpected watermark file: %+v", got[1].files)
+	}
+}
+
+func TestJobInProgress409RetriedWithSameKey(t *testing.T) {
+	var mu sync.Mutex
+	var keys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		n := len(keys)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 || r.Header.Get("Idempotency-Key") == "" {
+			w.WriteHeader(409)
+			_, _ = w.Write([]byte(`{"error":"job_in_progress","message":"A job with this Idempotency-Key is currently running.","job_id":"job_run"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"job_id":"job_run","status":"succeeded","idempotent_replay":true,"credits_used":1}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	res, err := c.Screenshot(context.Background(), ScreenshotWebsiteRequest{URL: Ptr("https://example.com")}, &CallOptions{IdempotencyKey: "idem-409-key"})
+	if err != nil || !res.IdempotentReplay || len(keys) != 2 || keys[0] != keys[1] {
+		t.Fatalf("expected 409 job_in_progress retry with same key: res=%+v keys=%v err=%v", res, keys, err)
+	}
+
+	mu.Lock()
+	keys = nil
+	mu.Unlock()
+	_, err = c.Screenshot(context.Background(), ScreenshotWebsiteRequest{URL: Ptr("https://example.com")}, nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 409 || !apiErr.IsRetryable() || apiErr.JobID != "job_run" || len(keys) != 1 {
+		t.Fatalf("expected single unretried 409 with JobID, got calls=%d err=%v", len(keys), err)
+	}
+}
+
+func TestRejectsInvalidIdempotencyKeyAndJobIDWithoutRequest(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	ctx := context.Background()
+	for _, key := range []string{"short", strings.Repeat("k", 129), "idem-key\r\nX-Evil: 1"} {
+		if _, err := c.Screenshot(ctx, ScreenshotWebsiteRequest{URL: Ptr("https://example.com")}, &CallOptions{IdempotencyKey: key}); err == nil {
+			t.Fatalf("expected invalid idempotency key %q to be rejected", key)
+		}
+	}
+	if _, err := c.GetJob(ctx, ""); err == nil {
+		t.Fatal("expected empty jobID to be rejected")
+	}
+	if _, err := c.DeleteJob(ctx, ".."); err == nil {
+		t.Fatal("expected dot-segment jobID to be rejected")
+	}
+	if _, err := c.DownloadJob(ctx, " "); err == nil {
+		t.Fatal("expected blank jobID to be rejected")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("expected no HTTP requests, got %d", calls.Load())
+	}
+}
+
+func TestGenerateImageKeepsInt64SeedExact(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"job_id":"job_gen","status":"succeeded","credits_used":2,"model":"klein-4b"}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient("spork_live_abc", WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	if _, err := c.GenerateImage(context.Background(), GenerateImageRequest{Prompt: "a fork", Seed: Ptr(int64(9007199254740993))}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"seed":9007199254740993`) || !strings.Contains(body, `"response":"json"`) {
+		t.Fatalf("seed lost precision or response mode missing: %s", body)
 	}
 }

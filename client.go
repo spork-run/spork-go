@@ -20,6 +20,7 @@ import (
 	"time"
 )
 
+// SDKVersion is this SDK's version, sent in the User-Agent and X-Spork-SDK headers.
 const (
 	SDKVersion = "0.2.0"
 	sdkHeader  = "spork-go/" + SDKVersion
@@ -36,10 +37,15 @@ var idempotentToolPaths = map[string]bool{
 	EndpointImageGenerate: true,
 }
 
+// CallOptions holds per-call settings for paid tool calls. Pass nil for defaults.
+// IdempotencyKey (8-128 characters) makes the call safe to retry: reusing the key returns the
+// original result without charging again.
 type CallOptions struct {
 	IdempotencyKey string
 }
 
+// ListJobsParams filters ListJobs. Limit defaults to 25 and is capped at 50; pass the previous
+// response's NextCursor as Cursor to page.
 type ListJobsParams struct {
 	Limit  int
 	Tool   Tool
@@ -47,8 +53,10 @@ type ListJobsParams struct {
 	Cursor string
 }
 
+// Option configures a Client in NewClient.
 type Option func(*Client)
 
+// WithBaseURL overrides the API origin (default DefaultBaseURL).
 func WithBaseURL(baseURL string) Option {
 	return func(c *Client) {
 		c.baseURL = strings.TrimRight(strings.Trim(baseURL, " \t"), "/")
@@ -76,6 +84,7 @@ func WithHTTPTransport(rt http.RoundTripper) Option {
 	}
 }
 
+// WithTimeout sets the per-attempt HTTP timeout (default 60s). It has no effect with WithHTTPClient.
 func WithTimeout(d time.Duration) Option {
 	return func(c *Client) {
 		if d > 0 {
@@ -84,6 +93,7 @@ func WithTimeout(d time.Duration) Option {
 	}
 }
 
+// WithMaxRetries sets how many times GET and Idempotency-Key calls are retried (default 2, max 5).
 func WithMaxRetries(n int) Option {
 	return func(c *Client) {
 		if n < 0 {
@@ -96,12 +106,15 @@ func WithMaxRetries(n int) Option {
 	}
 }
 
+// WithAutoIdempotencyKey generates an Idempotency-Key for paid tool calls that lack one, so
+// they are retried safely on transient failures without double-charging.
 func WithAutoIdempotencyKey(enabled bool) Option {
 	return func(c *Client) {
 		c.autoIdempotencyKey = enabled
 	}
 }
 
+// Client calls the Spork API. It is safe for concurrent use by multiple goroutines.
 type Client struct {
 	apiKey             string
 	baseURL            string
@@ -121,6 +134,7 @@ func hasControlChars(s string) bool {
 	return false
 }
 
+// NewClient returns a Client. An empty apiKey falls back to the SPORK_API_KEY environment variable.
 func NewClient(apiKey string, opts ...Option) (*Client, error) {
 	key := strings.Trim(apiKey, " \t")
 	if key == "" {
@@ -162,6 +176,7 @@ func NewClient(apiKey string, opts ...Option) (*Client, error) {
 	return c, nil
 }
 
+// NewIdempotencyKey returns a random UUIDv4 suitable for CallOptions.IdempotencyKey.
 func NewIdempotencyKey() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -182,7 +197,10 @@ func encodeWithMode(payload any, mode string) ([]byte, error) {
 		return raw, nil
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	// UseNumber keeps int64 values (e.g. seed) exact instead of round-tripping through float64.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil {
 		return nil, err
 	}
 	if obj == nil {
@@ -192,34 +210,85 @@ func encodeWithMode(payload any, mode string) ([]byte, error) {
 	return json.Marshal(obj)
 }
 
+// MultipartFile is an additional file part for the *File upload methods. Pass it as a value in
+// the fields map under the API's file field name, e.g. fields["bg_image_file"] for
+// RemoveBackgroundFile or fields["watermark_file"] for ImageTransformFile.
+type MultipartFile struct {
+	Data        []byte
+	Filename    string
+	ContentType string
+}
+
+// derefValue follows pointers so fields such as spork.Ptr("webp") encode as their value.
+// It reports false for nil pointers, which are skipped like nil values.
+func derefValue(v any) (reflect.Value, bool) {
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return rv, false
+		}
+		rv = rv.Elem()
+	}
+	return rv, rv.IsValid()
+}
+
+// stringFieldValue returns the string form of a string, string enum or *string field value.
+func stringFieldValue(v any) string {
+	rv, ok := derefValue(v)
+	if ok && rv.Kind() == reflect.String {
+		return rv.String()
+	}
+	return ""
+}
+
 func encodeMultipart(fileField string, fileBytes []byte, filename, fileContentType string, fields map[string]any, mode string) (string, []byte, error) {
-	if fileContentType == "" {
-		fileContentType = "application/octet-stream"
-	}
 	cleanHeader := strings.NewReplacer(`"`, "", "\r", "", "\n", "")
-	safeName := cleanHeader.Replace(filename)
-	if safeName == "" {
-		safeName = "upload"
-	}
-	safeCT := strings.NewReplacer("\r", "", "\n", "").Replace(fileContentType)
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, safeName))
-	h.Set("Content-Type", safeCT)
-	part, err := w.CreatePart(h)
-	if err != nil {
-		return "", nil, err
+	writeFile := func(field string, data []byte, name, ct string) error {
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		safeName := cleanHeader.Replace(name)
+		if safeName == "" {
+			safeName = "upload"
+		}
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, cleanHeader.Replace(field), safeName))
+		h.Set("Content-Type", strings.NewReplacer("\r", "", "\n", "").Replace(ct))
+		part, err := w.CreatePart(h)
+		if err != nil {
+			return err
+		}
+		_, err = part.Write(data)
+		return err
 	}
-	if _, err := part.Write(fileBytes); err != nil {
+	if err := writeFile(fileField, fileBytes, filename, fileContentType); err != nil {
 		return "", nil, err
 	}
 	for k, v := range fields {
 		if v == nil || k == "response" {
 			continue
 		}
+		switch f := v.(type) {
+		case MultipartFile:
+			if err := writeFile(k, f.Data, f.Filename, f.ContentType); err != nil {
+				return "", nil, err
+			}
+			continue
+		case *MultipartFile:
+			if f != nil {
+				if err := writeFile(k, f.Data, f.Filename, f.ContentType); err != nil {
+					return "", nil, err
+				}
+			}
+			continue
+		}
+		rv, ok := derefValue(v)
+		if !ok {
+			continue
+		}
 		var strVal string
-		rv := reflect.ValueOf(v)
 		switch {
 		case rv.Kind() == reflect.String:
 			// Handles both string and defined string enums (e.g. ImageFormat, TranscribeFormat).
@@ -231,9 +300,9 @@ func encodeMultipart(fileField string, fileBytes []byte, filename, fileContentTy
 				strVal = "false"
 			}
 		case rv.Kind() >= reflect.Int && rv.Kind() <= reflect.Float64:
-			strVal = fmt.Sprint(v)
+			strVal = fmt.Sprint(rv.Interface())
 		default:
-			encoded, err := json.Marshal(v)
+			encoded, err := json.Marshal(rv.Interface())
 			if err != nil {
 				return "", nil, err
 			}
@@ -262,6 +331,9 @@ func (c *Client) execute(ctx context.Context, method, path string, rawBody []byt
 	idemKey := ""
 	if opts != nil {
 		idemKey = strings.TrimSpace(opts.IdempotencyKey)
+	}
+	if idemKey != "" && (len(idemKey) < 8 || len(idemKey) > 128 || hasControlChars(idemKey)) {
+		return 0, nil, nil, errors.New("spork: IdempotencyKey must be 8-128 characters with no control characters")
 	}
 	if idemKey == "" && c.autoIdempotencyKey && method == http.MethodPost && idempotentToolPaths[cleanPath] {
 		idemKey = NewIdempotencyKey()
@@ -327,7 +399,7 @@ func (c *Client) execute(ctx context.Context, method, path string, rawBody []byt
 		lastHeaders = resp.Header
 		lastBody = bodyBytes
 
-		if !canRetry || i == attempts-1 || (resp.StatusCode != 429 && resp.StatusCode != 502 && resp.StatusCode != 503 && resp.StatusCode != 504) {
+		if !canRetry || i == attempts-1 || !isRetryableResponse(resp.StatusCode, bodyBytes) {
 			return lastStatus, lastHeaders, lastBody, nil
 		}
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
@@ -340,6 +412,32 @@ func (c *Client) execute(ctx context.Context, method, path string, rawBody []byt
 	}
 
 	return lastStatus, lastHeaders, lastBody, nil
+}
+
+// isRetryableResponse reports whether execute may retry a response. 409 job_in_progress means an
+// earlier attempt with the same Idempotency-Key (e.g. one that timed out client-side) is still
+// running, so retrying with that key returns its result once it finishes.
+func isRetryableResponse(status int, body []byte) bool {
+	switch status {
+	case 429, 502, 503, 504:
+		return true
+	case http.StatusConflict:
+		return errorCode(body) == errCodeJobInProgress
+	}
+	return false
+}
+
+const errCodeJobInProgress = "job_in_progress"
+
+func errorCode(body []byte) string {
+	var e struct {
+		Error any `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return ""
+	}
+	s, _ := e.Error.(string)
+	return s
 }
 
 func parseRetryAfter(v string) *int {
@@ -401,10 +499,12 @@ func decodeAPIError(status int, headers http.Header, body []byte) error {
 	if len(rawBody) > 2000 {
 		rawBody = rawBody[:2000]
 	}
+	jobID, _ := details["job_id"].(string)
 	return &APIError{
 		Status:            status,
 		Code:              code,
 		Message:           msg,
+		JobID:             jobID,
 		RequestID:         headers.Get("X-Request-Id"),
 		RetryAfterSeconds: parseRetryAfter(headers.Get("Retry-After")),
 		Details:           details,
@@ -435,16 +535,20 @@ func decodeBinary(status int, headers http.Header, body []byte) (*BinaryResult, 
 		return nil, decodeAPIError(status, headers, body)
 	}
 	credits, _ := strconv.Atoi(headers.Get("X-Credits-Charged"))
+	remaining, _ := strconv.Atoi(headers.Get("X-Credits-Remaining"))
 	ct := headers.Get("Content-Type")
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
 	return &BinaryResult{
-		Data:           body,
-		ContentType:    ct,
-		JobID:          headers.Get("X-Job-Id"),
-		CreditsCharged: credits,
-		ResultURL:      headers.Get("X-Result-Url"),
+		Data:             body,
+		ContentType:      ct,
+		JobID:            headers.Get("X-Job-Id"),
+		CreditsCharged:   credits,
+		ResultURL:        headers.Get("X-Result-Url"),
+		CreditsRemaining: remaining,
+		IdempotentReplay: strings.EqualFold(headers.Get("Idempotent-Replayed"), "true"),
+		RequestID:        headers.Get("X-Request-Id"),
 	}, nil
 }
 
@@ -453,15 +557,20 @@ func decodeRawText(status int, headers http.Header, body []byte) (*RawTextResult
 		return nil, decodeAPIError(status, headers, body)
 	}
 	credits, _ := strconv.Atoi(headers.Get("X-Credits-Charged"))
+	remaining, _ := strconv.Atoi(headers.Get("X-Credits-Remaining"))
 	ct := headers.Get("Content-Type")
 	if ct == "" {
 		ct = "text/plain; charset=utf-8"
 	}
 	return &RawTextResult{
-		Text:           string(body),
-		ContentType:    ct,
-		JobID:          headers.Get("X-Job-Id"),
-		CreditsCharged: credits,
+		Text:             string(body),
+		ContentType:      ct,
+		JobID:            headers.Get("X-Job-Id"),
+		CreditsCharged:   credits,
+		ResultURL:        headers.Get("X-Result-Url"),
+		CreditsRemaining: remaining,
+		IdempotentReplay: strings.EqualFold(headers.Get("Idempotent-Replayed"), "true"),
+		RequestID:        headers.Get("X-Request-Id"),
 	}, nil
 }
 
@@ -489,14 +598,17 @@ func (c *Client) doBinary(ctx context.Context, method, path string, payload any,
 	return decodeBinary(status, headers, body)
 }
 
+// GetBalance returns the workspace's spendable credits, tier, expiry and spend caps (0 credits).
 func (c *Client) GetBalance(ctx context.Context) (*GetBalanceResponse, error) {
 	return doJSON[GetBalanceResponse](c, ctx, http.MethodGet, EndpointBalance, nil, "", nil)
 }
 
+// EstimateCost quotes credits for one call or a multi-tool workload (0 credits).
 func (c *Client) EstimateCost(ctx context.Context, req EstimateCostRequest) (*EstimateCostResponse, error) {
 	return doJSON[EstimateCostResponse](c, ctx, http.MethodPost, EndpointEstimate, req, "", nil)
 }
 
+// ListJobs lists jobs, filtered and paged by p (0 credits). p may be nil.
 func (c *Client) ListJobs(ctx context.Context, p *ListJobsParams) (*ListJobsResponse, error) {
 	q := url.Values{}
 	limit := 25
@@ -521,18 +633,43 @@ func (c *Client) ListJobs(ctx context.Context, p *ListJobsParams) (*ListJobsResp
 	return doJSON[ListJobsResponse](c, ctx, http.MethodGet, EndpointJobs+"?"+q.Encode(), nil, "", nil)
 }
 
+// jobPath returns the escaped /v1/jobs/{jobId} path. It rejects empty and dot-segment IDs,
+// which would otherwise resolve to a different endpoint (e.g. DELETE /v1/jobs/ or /v1/).
+func jobPath(jobID string) (string, error) {
+	if strings.TrimSpace(jobID) == "" || jobID == "." || jobID == ".." {
+		return "", errors.New("spork: jobID must be a non-empty job identifier")
+	}
+	return EndpointJobs + "/" + url.PathEscape(jobID), nil
+}
+
+// GetJob returns the status and metadata of a job, minting a fresh 24h signed URL for its output.
 func (c *Client) GetJob(ctx context.Context, jobID string) (*GetJobResponse, error) {
-	return doJSON[GetJobResponse](c, ctx, http.MethodGet, EndpointJobs+"/"+url.PathEscape(jobID), nil, "", nil)
+	path, err := jobPath(jobID)
+	if err != nil {
+		return nil, err
+	}
+	return doJSON[GetJobResponse](c, ctx, http.MethodGet, path, nil, "", nil)
 }
 
+// DeleteJob purges a job's stored output and scrubs its metadata before the 24h TTL.
 func (c *Client) DeleteJob(ctx context.Context, jobID string) (*PurgeJobResponse, error) {
-	return doJSON[PurgeJobResponse](c, ctx, http.MethodDelete, EndpointJobs+"/"+url.PathEscape(jobID), nil, "", nil)
+	path, err := jobPath(jobID)
+	if err != nil {
+		return nil, err
+	}
+	return doJSON[PurgeJobResponse](c, ctx, http.MethodDelete, path, nil, "", nil)
 }
 
+// DownloadJob streams a succeeded job's stored output bytes.
 func (c *Client) DownloadJob(ctx context.Context, jobID string) (*BinaryResult, error) {
-	return c.doBinary(ctx, http.MethodGet, EndpointJobs+"/"+url.PathEscape(jobID)+"/download", nil, "", nil)
+	path, err := jobPath(jobID)
+	if err != nil {
+		return nil, err
+	}
+	return c.doBinary(ctx, http.MethodGet, path+"/download", nil, "", nil)
 }
 
+// GetUsage summarizes spend over the last days (1-30, default 30).
 func (c *Client) GetUsage(ctx context.Context, days int) (*UsageResponse, error) {
 	if days < 1 {
 		days = 30
@@ -543,18 +680,23 @@ func (c *Client) GetUsage(ctx context.Context, days int) (*UsageResponse, error)
 	return doJSON[UsageResponse](c, ctx, http.MethodGet, fmt.Sprintf("%s?days=%d", EndpointUsage, days), nil, "", nil)
 }
 
+// GetBillingPacks returns credit packs, subscriptions and per-tool prices.
 func (c *Client) GetBillingPacks(ctx context.Context) (*BillingPacksResponse, error) {
 	return doJSON[BillingPacksResponse](c, ctx, http.MethodGet, EndpointBillingPacks, nil, "", nil)
 }
 
+// RemoveBackground removes an image background (ImageURL or ImageFileB64) and returns a signed URL.
 func (c *Client) RemoveBackground(ctx context.Context, req RemoveBackgroundRequest, opts *CallOptions) (*RemoveBackgroundResponse, error) {
 	return doJSON[RemoveBackgroundResponse](c, ctx, http.MethodPost, EndpointBgRemove, req, "json", opts)
 }
 
+// RemoveBackgroundBinary is RemoveBackground returning the output image bytes.
 func (c *Client) RemoveBackgroundBinary(ctx context.Context, req RemoveBackgroundRequest, opts *CallOptions) (*BinaryResult, error) {
 	return c.doBinary(ctx, http.MethodPost, EndpointBgRemove, req, "binary", opts)
 }
 
+// RemoveBackgroundFile uploads an image as multipart image_file. fields holds the other form
+// fields; set fields["bg_image_file"] to a MultipartFile to upload a background image.
 func (c *Client) RemoveBackgroundFile(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*RemoveBackgroundResponse, error) {
 	ct, body, err := encodeMultipart("image_file", fileBytes, filename, contentType, fields, "json")
 	if err != nil {
@@ -567,6 +709,7 @@ func (c *Client) RemoveBackgroundFile(ctx context.Context, fileBytes []byte, fil
 	return decodeJSON[RemoveBackgroundResponse](status, headers, raw)
 }
 
+// RemoveBackgroundFileBinary is RemoveBackgroundFile returning the output image bytes.
 func (c *Client) RemoveBackgroundFileBinary(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*BinaryResult, error) {
 	ct, body, err := encodeMultipart("image_file", fileBytes, filename, contentType, fields, "binary")
 	if err != nil {
@@ -579,14 +722,18 @@ func (c *Client) RemoveBackgroundFileBinary(ctx context.Context, fileBytes []byt
 	return decodeBinary(status, headers, raw)
 }
 
+// ImageTransform resizes, converts, watermarks or upscales an image and returns a signed URL.
 func (c *Client) ImageTransform(ctx context.Context, req TransformImageRequest, opts *CallOptions) (*TransformImageResponse, error) {
 	return doJSON[TransformImageResponse](c, ctx, http.MethodPost, EndpointImage, req, "json", opts)
 }
 
+// ImageTransformBinary is ImageTransform returning the output image bytes.
 func (c *Client) ImageTransformBinary(ctx context.Context, req TransformImageRequest, opts *CallOptions) (*BinaryResult, error) {
 	return c.doBinary(ctx, http.MethodPost, EndpointImage, req, "binary", opts)
 }
 
+// ImageTransformFile uploads an image as multipart image_file. fields holds the other form
+// fields; set fields["watermark_file"] to a MultipartFile to upload a watermark.
 func (c *Client) ImageTransformFile(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*TransformImageResponse, error) {
 	ct, body, err := encodeMultipart("image_file", fileBytes, filename, contentType, fields, "json")
 	if err != nil {
@@ -599,6 +746,7 @@ func (c *Client) ImageTransformFile(ctx context.Context, fileBytes []byte, filen
 	return decodeJSON[TransformImageResponse](status, headers, raw)
 }
 
+// ImageTransformFileBinary is ImageTransformFile returning the output image bytes.
 func (c *Client) ImageTransformFileBinary(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*BinaryResult, error) {
 	ct, body, err := encodeMultipart("image_file", fileBytes, filename, contentType, fields, "binary")
 	if err != nil {
@@ -611,46 +759,72 @@ func (c *Client) ImageTransformFileBinary(ctx context.Context, fileBytes []byte,
 	return decodeBinary(status, headers, raw)
 }
 
+// HTMLToPDF renders a URL or HTML string to PDF and returns a signed URL.
 func (c *Client) HTMLToPDF(ctx context.Context, req HtmlToPdfRequest, opts *CallOptions) (*HtmlToPdfResponse, error) {
 	return doJSON[HtmlToPdfResponse](c, ctx, http.MethodPost, EndpointPDF, req, "json", opts)
 }
 
+// HTMLToPDFBinary is HTMLToPDF returning the PDF bytes.
 func (c *Client) HTMLToPDFBinary(ctx context.Context, req HtmlToPdfRequest, opts *CallOptions) (*BinaryResult, error) {
 	return c.doBinary(ctx, http.MethodPost, EndpointPDF, req, "binary", opts)
 }
 
+// Screenshot captures a URL or HTML string and returns a signed URL.
 func (c *Client) Screenshot(ctx context.Context, req ScreenshotWebsiteRequest, opts *CallOptions) (*ScreenshotWebsiteResponse, error) {
 	return doJSON[ScreenshotWebsiteResponse](c, ctx, http.MethodPost, EndpointScreenshot, req, "json", opts)
 }
 
+// ScreenshotBinary is Screenshot returning the image bytes.
 func (c *Client) ScreenshotBinary(ctx context.Context, req ScreenshotWebsiteRequest, opts *CallOptions) (*BinaryResult, error) {
 	return c.doBinary(ctx, http.MethodPost, EndpointScreenshot, req, "binary", opts)
 }
 
+// URLToMarkdown converts a web page or document to Markdown.
 func (c *Client) URLToMarkdown(ctx context.Context, req UrlToMarkdownRequest, opts *CallOptions) (*UrlToMarkdownResponse, error) {
 	return doJSON[UrlToMarkdownResponse](c, ctx, http.MethodPost, EndpointMarkdown, req, "", opts)
 }
 
+// URLToJSON extracts structured data matching a JSON Schema from a web page.
 func (c *Client) URLToJSON(ctx context.Context, req UrlToJsonRequest, opts *CallOptions) (*UrlToJsonResponse, error) {
 	return doJSON[UrlToJsonResponse](c, ctx, http.MethodPost, EndpointExtract, req, "", opts)
 }
 
+// Transcribe transcribes or translates audio (AudioURL or AudioB64) with Whisper.
 func (c *Client) Transcribe(ctx context.Context, req TranscribeAudioRequest, opts *CallOptions) (*TranscribeAudioResponse, error) {
 	return doJSON[TranscribeAudioResponse](c, ctx, http.MethodPost, EndpointTranscribe, req, "json", opts)
 }
 
+// transcribeRawAccept picks the Accept header for raw transcription. The API falls back to the
+// Accept header when response_format is unset and checks text/vtt before text/plain, so a combined
+// Accept list would silently return VTT instead of plain text.
+func transcribeRawAccept(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case string(TranscribeFormatSRT):
+		return "application/x-subrip"
+	case string(TranscribeFormatVTT):
+		return "text/vtt"
+	}
+	return "text/plain"
+}
+
+// TranscribeRaw is Transcribe returning plain text, SRT or VTT per req.ResponseFormat (default text).
 func (c *Client) TranscribeRaw(ctx context.Context, req TranscribeAudioRequest, opts *CallOptions) (*RawTextResult, error) {
 	rawBody, err := encodeWithMode(req, "raw")
 	if err != nil {
 		return nil, err
 	}
-	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointTranscribe, rawBody, "application/json", "text/plain, text/vtt, application/x-subrip", opts)
+	format := ""
+	if req.ResponseFormat != nil {
+		format = *req.ResponseFormat
+	}
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointTranscribe, rawBody, "application/json", transcribeRawAccept(format), opts)
 	if err != nil {
 		return nil, err
 	}
 	return decodeRawText(status, headers, raw)
 }
 
+// TranscribeFile uploads audio as multipart file; fields holds the other form fields.
 func (c *Client) TranscribeFile(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*TranscribeAudioResponse, error) {
 	ct, body, err := encodeMultipart("file", fileBytes, filename, contentType, fields, "json")
 	if err != nil {
@@ -663,34 +837,40 @@ func (c *Client) TranscribeFile(ctx context.Context, fileBytes []byte, filename,
 	return decodeJSON[TranscribeAudioResponse](status, headers, raw)
 }
 
+// TranscribeFileRaw is TranscribeFile returning plain text, SRT or VTT per fields["response_format"].
 func (c *Client) TranscribeFileRaw(ctx context.Context, fileBytes []byte, filename, contentType string, fields map[string]any, opts *CallOptions) (*RawTextResult, error) {
 	ct, body, err := encodeMultipart("file", fileBytes, filename, contentType, fields, "raw")
 	if err != nil {
 		return nil, err
 	}
-	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointTranscribe, body, ct, "text/plain, text/vtt, application/x-subrip", opts)
+	status, headers, raw, err := c.execute(ctx, http.MethodPost, EndpointTranscribe, body, ct, transcribeRawAccept(stringFieldValue(fields["response_format"])), opts)
 	if err != nil {
 		return nil, err
 	}
 	return decodeRawText(status, headers, raw)
 }
 
+// GenerateImage generates or edits an image with FLUX.2 and returns a signed URL.
 func (c *Client) GenerateImage(ctx context.Context, req GenerateImageRequest, opts *CallOptions) (*GenerateImageResponse, error) {
 	return doJSON[GenerateImageResponse](c, ctx, http.MethodPost, EndpointImageGenerate, req, "json", opts)
 }
 
+// GenerateImageBinary is GenerateImage returning the image bytes.
 func (c *Client) GenerateImageBinary(ctx context.Context, req GenerateImageRequest, opts *CallOptions) (*BinaryResult, error) {
 	return c.doBinary(ctx, http.MethodPost, EndpointImageGenerate, req, "binary", opts)
 }
 
+// GetWebhookSecret returns the Standard Webhooks signing secret used by ParseWebhookEvent.
 func (c *Client) GetWebhookSecret(ctx context.Context) (*WebhookSecretResponse, error) {
 	return doJSON[WebhookSecretResponse](c, ctx, http.MethodGet, EndpointWebhookSecret, nil, "", nil)
 }
 
+// RotateWebhookSecret replaces the webhook signing secret and returns the new one.
 func (c *Client) RotateWebhookSecret(ctx context.Context) (*RotateWebhookSecretResponse, error) {
 	return doJSON[RotateWebhookSecretResponse](c, ctx, http.MethodPost, EndpointWebhookSecretRotate, map[string]any{}, "", nil)
 }
 
+// TestWebhook sends a signed test event to webhookURL. The optional format is a WebhookFormat value.
 func (c *Client) TestWebhook(ctx context.Context, webhookURL string, webhookFormat ...string) (*TestWebhookResponse, error) {
 	payload := map[string]any{"webhook_url": webhookURL}
 	if len(webhookFormat) > 0 && webhookFormat[0] != "" {
@@ -699,6 +879,7 @@ func (c *Client) TestWebhook(ctx context.Context, webhookURL string, webhookForm
 	return doJSON[TestWebhookResponse](c, ctx, http.MethodPost, EndpointWebhookTest, payload, "", nil)
 }
 
+// ListWebhookDeliveries lists recent webhook delivery attempts (limit 1-100, default 25).
 func (c *Client) ListWebhookDeliveries(ctx context.Context, limit int) (*ListWebhookDeliveriesResponse, error) {
 	if limit < 1 {
 		limit = 25

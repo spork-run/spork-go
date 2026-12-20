@@ -70,8 +70,9 @@ func main() {
 
 - **Batching**: `spork.Batch(ctx, items, 8, fn)` cancels remaining work on first error; `spork.BatchSettled(ctx, items, 8, fn)` returns per-item `BatchResult[R]` values.
 - **Multipart uploads**: `RemoveBackgroundFile`, `RemoveBackgroundFileBinary`, `ImageTransformFile`, `ImageTransformFileBinary`, `TranscribeFile`, `TranscribeFileRaw`.
+- **Second files**: pass `spork.MultipartFile{Data, Filename, ContentType}` as `fields["bg_image_file"]` (background removal) or `fields["watermark_file"]` (image transform).
 - **Raw captions**: `TranscribeRaw` and `TranscribeFileRaw` return `*spork.RawTextResult`.
-- **Queue-worker error helpers** on `*spork.APIError`: `IsRetryable()`, `IsRateLimited()`, `IsInsufficientCredits()`, plus `RawBody`.
+- **Queue-worker error helpers** on `*spork.APIError`: `IsRetryable()` (also true for `409 job_in_progress`: retry with the same Idempotency-Key), `IsRateLimited()`, `IsInsufficientCredits()`, plus `JobID`, `RequestID` and `RawBody`.
 
 ## Verify Webhook Signatures
 

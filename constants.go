@@ -173,3 +173,17 @@ const (
 	TranscribeFormatSRT TranscribeFormat = "srt"
 	TranscribeFormatVTT TranscribeFormat = "vtt"
 )
+
+type WebhookFormat string
+
+const (
+	WebhookFormatAuto WebhookFormat = "auto"
+	WebhookFormatSpork WebhookFormat = "spork"
+	WebhookFormatSlack WebhookFormat = "slack"
+	WebhookFormatDiscord WebhookFormat = "discord"
+	WebhookFormatTelegram WebhookFormat = "telegram"
+	WebhookFormatTeams WebhookFormat = "teams"
+	WebhookFormatGoogleChat WebhookFormat = "google_chat"
+	WebhookFormatMattermost WebhookFormat = "mattermost"
+	WebhookFormatNtfy WebhookFormat = "ntfy"
+)
