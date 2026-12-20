@@ -4,16 +4,30 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	spork "github.com/spork-run/spork-go"
 )
 
 const tinyPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGP4/8gLK2IYWhIAZDKKwbLgKiQAAAAASUVORK5CYII="
+
+type capturedWebhook struct {
+	rawBody []byte
+	headers http.Header
+}
 
 func main() {
 	apiKey := os.Getenv("SPORK_API_KEY")
@@ -107,14 +121,109 @@ func main() {
 	}
 	fmt.Printf("7. ImageTransformFileBinary (live multipart -> WebP): bytes=%d job_id=%s\n", len(webp.Data), webp.JobID)
 
-	shot, err := client.Screenshot(ctx, spork.ScreenshotWebsiteRequest{
+	webhookPublicURL := strings.TrimSpace(os.Getenv("SPORK_WEBHOOK_PUBLIC_URL"))
+	webhookListenPort, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("SPORK_WEBHOOK_LISTEN_PORT")))
+	webhookSecret := strings.TrimSpace(os.Getenv("SPORK_WEBHOOK_SECRET"))
+
+	var whSrv *http.Server
+	capturedCh := make(chan capturedWebhook, 1)
+	if webhookPublicURL != "" && webhookListenPort > 0 {
+		var once sync.Once
+		mux := http.NewServeMux()
+		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		})
+		mux.HandleFunc("/webhook", func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			hdrs := r.Header.Clone()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			once.Do(func() {
+				capturedCh <- capturedWebhook{rawBody: body, headers: hdrs}
+			})
+		})
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", webhookListenPort))
+		if err != nil {
+			log.Fatalf("failed to listen for webhook: %v", err)
+		}
+		whSrv = &http.Server{Handler: mux}
+		go func() { _ = whSrv.Serve(ln) }()
+		defer func() { _ = whSrv.Close() }()
+
+		u, err := url.Parse(webhookPublicURL)
+		if err != nil {
+			log.Fatal(err)
+		}
+		u.Path = "/health"
+		probeClient := &http.Client{Timeout: 3 * time.Second}
+		ready := false
+		for i := 0; i < 25; i++ {
+			resp, err := probeClient.Get(u.String())
+			if err == nil {
+				b, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode == 200 && string(b) == "ok" {
+					ready = true
+					break
+				}
+			}
+			time.Sleep(time.Second)
+		}
+		if !ready {
+			log.Fatalf("Quick Tunnel did not become reachable at %s", u.String())
+		}
+	}
+
+	shotReq := spork.ScreenshotWebsiteRequest{
 		URL:            spork.Ptr("https://example.com"),
 		ViewportPreset: spork.Ptr(string(spork.ViewportPresetDesktop)),
-	}, nil)
+	}
+	if whSrv != nil {
+		shotReq.WebhookURL = spork.Ptr(webhookPublicURL)
+	}
+	shot, err := client.Screenshot(ctx, shotReq, nil)
 	if err != nil || shot.URL == nil {
 		log.Fatalf("unexpected screenshot: %+v %v", shot, err)
 	}
 	fmt.Printf("8. Screenshot: job_id=%s bytes=%d\n", shot.JobID, shot.OutputBytes)
+
+	if whSrv != nil {
+		select {
+		case got := <-capturedCh:
+			if got.headers.Get("X-Spork-Signature") != "" {
+				log.Fatal("legacy X-Spork-Signature must not be sent")
+			}
+			whID := got.headers.Get(spork.HeaderWebhookID)
+			whTS := got.headers.Get(spork.HeaderWebhookTimestamp)
+			whSig := got.headers.Get(spork.HeaderWebhookSignature)
+			if whID == "" || !regexp.MustCompile(`^\d+$`).MatchString(whTS) || !regexp.MustCompile(`^v1,[A-Za-z0-9+/]{43}=$`).MatchString(whSig) {
+				log.Fatalf("unexpected Standard Webhooks headers: id=%q ts=%q sig=%q", whID, whTS, whSig)
+			}
+			if webhookSecret != "" {
+				if !spork.VerifyWebhookSignature(got.rawBody, got.headers, webhookSecret, 300) {
+					log.Fatal("VerifyWebhookSignature failed on live webhook")
+				}
+			}
+			var env struct {
+				ID    string `json:"id"`
+				Event string `json:"event"`
+				Data  struct {
+					JobID string `json:"job_id"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(got.rawBody, &env); err != nil {
+				log.Fatalf("failed to decode live webhook body: %v", err)
+			}
+			if env.Event != "job.succeeded" || env.ID != whID || env.Data.JobID != shot.JobID {
+				log.Fatalf("unexpected live webhook payload: %+v (want job_id=%s id=%s)", env, shot.JobID, whID)
+			}
+			fmt.Printf("8b. live Standard Webhooks delivery verified: webhook_id=%s job_id=%s hmac_checked=%v\n", whID, env.Data.JobID, webhookSecret != "")
+		case <-time.After(15 * time.Second):
+			log.Fatal("timed out waiting for live webhook POST")
+		}
+	}
 
 	purged, err := client.DeleteJob(ctx, shot.JobID)
 	if err != nil || !purged.Purged {
