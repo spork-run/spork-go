@@ -38,15 +38,74 @@ func isSafeWebhookID(id string) bool {
 // ErrInvalidWebhookSignature is returned by ParseWebhookEvent when signature verification fails.
 var ErrInvalidWebhookSignature = errors.New("spork: invalid or expired Standard Webhooks signature")
 
-// WebhookEvent represents a signed Spork webhook JSON payload.
+// WebhookEvent is a signed Spork webhook in the default "spork" format:
+// {"id": "...", "event": "job.succeeded", "timestamp": "...", "data": {...}}.
+// Data holds the tool's JSON response. For convenience, ParseWebhookEvent also copies
+// data.job_id, tool, status, url, expires_at and credits_used onto the top-level fields.
 type WebhookEvent struct {
-	Event       string  `json:"event"`
+	ID        string            `json:"id,omitempty"`
+	Event     string            `json:"event"`
+	Timestamp string            `json:"timestamp,omitempty"`
+	Data      *WebhookEventData `json:"data,omitempty"`
+
 	JobID       string  `json:"job_id,omitempty"`
 	Tool        string  `json:"tool,omitempty"`
 	Status      string  `json:"status,omitempty"`
 	URL         *string `json:"url,omitempty"`
 	ExpiresAt   *string `json:"expires_at,omitempty"`
 	CreditsUsed int64   `json:"credits_used,omitempty"`
+}
+
+// WebhookEventData is the event payload (the tool's JSON response for job.succeeded).
+type WebhookEventData struct {
+	JobID          string          `json:"job_id,omitempty"`
+	Tool           string          `json:"tool,omitempty"`
+	Status         string          `json:"status,omitempty"`
+	URL            *string         `json:"url,omitempty"`
+	ExpiresAt      *string         `json:"expires_at,omitempty"`
+	CreditsUsed    int64           `json:"credits_used,omitempty"`
+	CreditsCharged int64           `json:"credits_charged,omitempty"`
+	LatencyMs      int64           `json:"latency_ms,omitempty"`
+	Raw            json.RawMessage `json:"-"`
+}
+
+func (d *WebhookEventData) UnmarshalJSON(b []byte) error {
+	type plain WebhookEventData
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*d = WebhookEventData(p)
+	d.Raw = append(json.RawMessage(nil), b...)
+	return nil
+}
+
+func (e *WebhookEvent) hoistData() {
+	d := e.Data
+	if d == nil {
+		return
+	}
+	if e.JobID == "" {
+		e.JobID = d.JobID
+	}
+	if e.Tool == "" {
+		e.Tool = d.Tool
+	}
+	if e.Status == "" {
+		e.Status = d.Status
+	}
+	if e.URL == nil {
+		e.URL = d.URL
+	}
+	if e.ExpiresAt == nil {
+		e.ExpiresAt = d.ExpiresAt
+	}
+	if e.CreditsUsed == 0 {
+		e.CreditsUsed = d.CreditsUsed
+		if e.CreditsUsed == 0 {
+			e.CreditsUsed = d.CreditsCharged
+		}
+	}
 }
 
 func isASCIIDigits(s string) bool {
@@ -160,5 +219,6 @@ func ParseWebhookEvent(rawBody []byte, headers http.Header, webhookSecret string
 	if err := json.Unmarshal(trimmed, &evt); err != nil {
 		return nil, err
 	}
+	evt.hoistData()
 	return &evt, nil
 }

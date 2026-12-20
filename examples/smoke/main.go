@@ -205,6 +205,11 @@ func main() {
 				if !spork.VerifyWebhookSignature(got.rawBody, got.headers, webhookSecret, 300) {
 					log.Fatal("VerifyWebhookSignature failed on live webhook")
 				}
+				// Assert through the SDK's typed parser, not just the raw JSON.
+				evt, err := spork.ParseWebhookEvent(got.rawBody, got.headers, webhookSecret, 300)
+				if err != nil || evt.ID != whID || evt.Event != "job.succeeded" || evt.Data == nil || evt.Data.JobID != shot.JobID || evt.JobID != shot.JobID {
+					log.Fatalf("ParseWebhookEvent did not decode live webhook: evt=%+v err=%v (want job_id=%s)", evt, err, shot.JobID)
+				}
 			}
 			var env struct {
 				ID    string `json:"id"`

@@ -430,11 +430,14 @@ func TestRefuses302RedirectAndEscapesJobID(t *testing.T) {
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(rawKey)
 	id := "dlv_evt_99"
 	ts := int64(1760000000)
-	payload := []byte(`{"event":"job.succeeded","job_id":"job_99"}`)
+	payload := []byte(`{"id":"dlv_evt_99","event":"job.succeeded","timestamp":"2025-10-09T08:53:20.000Z","data":{"job_id":"job_99","status":"succeeded","url":"https://cdn.sporkrun.com/r/job_99.png","credits_used":2,"latency_ms":812}}`)
 	sig := signWebhookKey(rawKey, id, ts, payload)
 	evt, err := ParseWebhookEvent(payload, mkWebhookHeaders(id, "1760000000", "v1,"+sig), secret, 300, ts)
-	if err != nil || evt.JobID != "job_99" || evt.Event != "job.succeeded" {
+	if err != nil || evt.JobID != "job_99" || evt.Event != "job.succeeded" || evt.ID != "dlv_evt_99" {
 		t.Fatalf("ParseWebhookEvent failed: evt=%+v err=%v", evt, err)
+	}
+	if evt.Data == nil || evt.Data.JobID != "job_99" || evt.Data.LatencyMs != 812 || evt.CreditsUsed != 2 || evt.URL == nil || *evt.URL != "https://cdn.sporkrun.com/r/job_99.png" || !strings.Contains(string(evt.Data.Raw), "latency_ms") {
+		t.Fatalf("ParseWebhookEvent did not decode nested data: evt=%+v data=%+v", evt, evt.Data)
 	}
 	if _, err := ParseWebhookEvent(payload, mkWebhookHeaders(id, "1760000000", "invalid"), secret, 300, ts); !errors.Is(err, ErrInvalidWebhookSignature) {
 		t.Fatalf("expected ErrInvalidWebhookSignature, got %v", err)
