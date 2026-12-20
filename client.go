@@ -22,7 +22,7 @@ import (
 
 // SDKVersion is this SDK's version, sent in the User-Agent and X-Spork-SDK headers.
 const (
-	SDKVersion = "0.2.0"
+	SDKVersion = "0.3.0"
 	sdkHeader  = "spork-go/" + SDKVersion
 )
 
