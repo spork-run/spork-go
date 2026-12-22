@@ -548,6 +548,7 @@ func decodeBinary(status int, headers http.Header, body []byte) (*BinaryResult, 
 		ResultURL:        headers.Get("X-Result-Url"),
 		CreditsRemaining: remaining,
 		IdempotentReplay: strings.EqualFold(headers.Get("Idempotent-Replayed"), "true"),
+		PartialLoad:      strings.EqualFold(headers.Get("X-Partial-Load"), "true"),
 		RequestID:        headers.Get("X-Request-Id"),
 	}, nil
 }
@@ -642,7 +643,7 @@ func jobPath(jobID string) (string, error) {
 	return EndpointJobs + "/" + url.PathEscape(jobID), nil
 }
 
-// GetJob returns the status and metadata of a job, minting a fresh 24h signed URL for its output.
+// GetJob returns the status and metadata of a job, minting a fresh signed URL for its output while it is stored.
 func (c *Client) GetJob(ctx context.Context, jobID string) (*GetJobResponse, error) {
 	path, err := jobPath(jobID)
 	if err != nil {

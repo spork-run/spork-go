@@ -1,4 +1,4 @@
-// Code generated from OpenAPI 0.8.0 (fcf704e4e868). DO NOT EDIT.
+// Code generated from OpenAPI 0.8.0 (071b9ec9fb9e). DO NOT EDIT.
 
 package spork
 

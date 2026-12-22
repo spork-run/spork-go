@@ -533,6 +533,7 @@ func TestTranscribeRawAcceptAndResultHeaders(t *testing.T) {
 		w.Header().Set("X-Result-Url", "https://cdn.spork.run/r/job_txt.txt")
 		w.Header().Set("X-Request-Id", "req_123")
 		w.Header().Set("Idempotent-Replayed", "true")
+		w.Header().Set("X-Partial-Load", "true")
 		_, _ = w.Write([]byte("Hello"))
 	}))
 	defer srv.Close()
@@ -562,7 +563,7 @@ func TestTranscribeRawAcceptAndResultHeaders(t *testing.T) {
 	}
 
 	bin, err := c.ScreenshotBinary(ctx, ScreenshotWebsiteRequest{URL: Ptr("https://example.com")}, nil)
-	if err != nil || bin.CreditsRemaining != 998 || !bin.IdempotentReplay || bin.RequestID != "req_123" {
+	if err != nil || bin.CreditsRemaining != 998 || !bin.IdempotentReplay || !bin.PartialLoad || bin.RequestID != "req_123" {
 		t.Fatalf("binary headers not decoded: %+v err=%v", bin, err)
 	}
 }
