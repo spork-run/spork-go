@@ -1,4 +1,4 @@
-// Code generated from OpenAPI 0.8.0 (fcf704e4e868). DO NOT EDIT.
+// Code generated from OpenAPI 0.8.0 (071b9ec9fb9e). DO NOT EDIT.
 
 package spork
 
@@ -41,6 +41,8 @@ type RemoveBackgroundResponse struct {
 	ExpiresAt *string `json:"expires_at"`
 	ContentType string `json:"content_type"`
 	OutputBytes int64 `json:"output_bytes"`
+	// FormatFallback is true when the image came back in a different format from the one requested; see the content type.
+	FormatFallback bool `json:"format_fallback,omitempty"`
 	CreditsUsed int64 `json:"credits_used"`
 	BalanceRemaining int64 `json:"balance_remaining"`
 	LatencyMs int64 `json:"latency_ms"`
@@ -77,6 +79,8 @@ type TransformImageResponse struct {
 	ExpiresAt *string `json:"expires_at"`
 	ContentType string `json:"content_type"`
 	OutputBytes int64 `json:"output_bytes"`
+	// FormatFallback is true when the image came back in a different format from the one requested; see the content type.
+	FormatFallback bool `json:"format_fallback,omitempty"`
 	CreditsUsed int64 `json:"credits_used"`
 	BalanceRemaining int64 `json:"balance_remaining"`
 	LatencyMs int64 `json:"latency_ms"`
@@ -122,6 +126,8 @@ type HtmlToPdfResponse struct {
 	ExpiresAt *string `json:"expires_at"`
 	ContentType string `json:"content_type"`
 	OutputBytes int64 `json:"output_bytes"`
+	// PartialLoad is true when the page was still loading at the wait limit, so late content may be missing.
+	PartialLoad bool `json:"partial_load,omitempty"`
 	CreditsUsed int64 `json:"credits_used"`
 	BalanceRemaining int64 `json:"balance_remaining"`
 	LatencyMs int64 `json:"latency_ms"`
@@ -167,6 +173,8 @@ type ScreenshotWebsiteResponse struct {
 	ExpiresAt *string `json:"expires_at"`
 	ContentType string `json:"content_type"`
 	OutputBytes int64 `json:"output_bytes"`
+	// PartialLoad is true when the page was still loading at the wait limit, so late content may be missing.
+	PartialLoad bool `json:"partial_load,omitempty"`
 	CreditsUsed int64 `json:"credits_used"`
 	BalanceRemaining int64 `json:"balance_remaining"`
 	LatencyMs int64 `json:"latency_ms"`
@@ -198,6 +206,10 @@ type UrlToMarkdownResponse struct {
 	Markdown string `json:"markdown"`
 	URL *string `json:"url"`
 	ExpiresAt *string `json:"expires_at"`
+	// PartialLoad is true when the page was still loading at the wait limit, so late content may be missing.
+	PartialLoad bool `json:"partial_load,omitempty"`
+	// HTTPStatus is the HTTP status the page answered with, when the browser reported one.
+	HTTPStatus *int64 `json:"http_status,omitempty"`
 	CreditsUsed int64 `json:"credits_used"`
 	BalanceRemaining int64 `json:"balance_remaining"`
 	LatencyMs int64 `json:"latency_ms"`
@@ -229,6 +241,10 @@ type UrlToJsonResponse struct {
 	Data map[string]any `json:"data"`
 	URL *string `json:"url"`
 	ExpiresAt *string `json:"expires_at"`
+	// PartialLoad is true when the page was still loading at the wait limit, so late content may be missing.
+	PartialLoad bool `json:"partial_load,omitempty"`
+	// HTTPStatus is the HTTP status the page answered with, when the browser reported one.
+	HTTPStatus *int64 `json:"http_status,omitempty"`
 	CreditsUsed int64 `json:"credits_used"`
 	BalanceRemaining int64 `json:"balance_remaining"`
 	LatencyMs int64 `json:"latency_ms"`

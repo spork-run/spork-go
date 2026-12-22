@@ -53,6 +53,8 @@ type BinaryResult struct {
 	CreditsRemaining int
 	// IdempotentReplay is true when the API replayed a stored result for a reused Idempotency-Key.
 	IdempotentReplay bool
+	// PartialLoad is true when the page was still loading at the wait limit (X-Partial-Load).
+	PartialLoad bool
 	// RequestID is the X-Request-Id to quote to support.
 	RequestID string
 }
